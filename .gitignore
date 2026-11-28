@@ -34,6 +34,13 @@ yarn-error.*
 .env
 .env*.local
 
+# database backups (contain user data)
+backups/
+
+# generated share QR / local tool config
+MySplitwise-Android-QR.png
+.claude/
+
 # typescript
 *.tsbuildinfo
 
