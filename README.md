@@ -8,10 +8,12 @@ Runs natively in **Expo Go** with zero custom native modules, allowing friends t
 
 ## 📱 Features
 
-1. **Friends & Groups**:
+1. **Friends & Groups (live multi-user sync)**:
    - Create groups (e.g. *"Trip to Goa"*, *"Flat 402"*).
-   - Add friends by email address.
-   - Support name-only **guest** members (e.g. *"Rahul (Guest)"*) who haven't signed up yet.
+   - Add friends by email address — the group appears on their phone instantly.
+   - **Invite by email before they sign up**: they join automatically when they register, and expenses recorded for them move to their account.
+   - Name-only **guest** members (e.g. *"Rahul (Guest)"*) for people who will never use the app.
+   - Every member sees every expense, settlement, edit and delete in the group in real time; 1-to-1 expenses (no group) are visible only to the people involved.
 2. **Flexible Expense Splitting**:
    - Description, total amount (stored in integer cents/paise), date, and category.
    - **Paid by**: Single payer or multiple payers with custom contributed amounts.
@@ -119,6 +121,19 @@ Amounts are stored as **integers in the smallest currency unit** (e.g. $10.50 = 
   }
   ```
 
+### Index nodes (how each user finds their data)
+
+Realtime Database rules do not filter collections, so a client can never read all of `/groups` or `/expenses`. Instead each user listens to small index nodes and per-group queries:
+
+| Node | Purpose |
+|---|---|
+| `userGroups/{uid}/{groupId}: true` | Groups the user belongs to. Written for every registered member when a group is created or a member is added. |
+| `expenses` query `orderByChild('groupId').equalTo(groupId)` | All expenses of a group — allowed only for members (query-based rule). Same for `settlements` and `activities`. |
+| `userExpenses/{uid}/{expenseId}: true` | Expenses outside any group, indexed for each participant. Same shape for `userSettlements`. |
+| `invites/{emailKey}/{groupId}` | Pending invite for an email that has no account yet (`emailKey` = lowercase email with `.` → `,`). Claimed on sign-in. |
+
+All of this lives in [`src/context/DataContext.tsx`](src/context/DataContext.tsx); the matching security rules are in [`database.rules.json`](database.rules.json).
+
 ---
 
 ## 🚀 Getting Started
@@ -133,10 +148,16 @@ npm install
 ```
 
 ### 3. Firebase Configuration
-The database URL is preconfigured in `src/config/firebase.ts`:
-`https://mysplitwise-d4fc1-default-rtdb.firebaseio.com/`
+Create `.env` (copy from `.env.example`) with your Firebase web app's config. `.env` is git-ignored — never commit it.
 
-You can customize your Firebase web app keys in `.env` (copy from `.env.example`):
+> ⚠️ Without real keys the app silently falls back to **offline demo mode** (local sample data, nothing syncs between users).
+
+You can print the config with the Firebase CLI:
+```powershell
+npx.cmd firebase-tools apps:sdkconfig WEB --project mysplitwise-d4fc1
+```
+
+Also enable **Authentication → Sign-in method → Email/Password** in the Firebase Console.
 ```bash
 EXPO_PUBLIC_FIREBASE_API_KEY=your_api_key
 EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=mysplitwise-d4fc1.firebaseapp.com
@@ -150,25 +171,19 @@ EXPO_PUBLIC_FIREBASE_APP_ID=your_app_id
 ### 4. Deploy Firebase Security Rules
 Security rules are defined in `database.rules.json`. They restrict access so users can only read and write groups, expenses, and settlements where they are group members or direct participants.
 
-To deploy via the Firebase CLI:
-```bash
-npm install -g firebase-tools
-firebase login
-firebase use mysplitwise-d4fc1
-firebase deploy --only database
+To deploy via the Firebase CLI (`.firebaserc` already points at `mysplitwise-d4fc1`):
+```powershell
+npx.cmd firebase-tools login
+npx.cmd firebase-tools deploy --only database
 ```
-*Alternatively, copy the contents of `database.rules.json` into the **Realtime Database > Rules** tab in the Firebase Console.*
+*On Windows PowerShell use `npx.cmd` — plain `npx` is blocked when script execution is disabled.*
 
-### 5. Seed Sample Data
-Populate the database with realistic friends, groups (*Trip to Goa*, *Flat 402*), expenses across different categories, and a settlement payment:
-```bash
-npm run seed
-```
+> `npm run seed` writes demo data without signing in, so it is rejected by these rules. Use the in-app demo login buttons to try the app with sample data instead.
 
-### 6. Run the App
+### 5. Run the App
 Start the Expo development server:
-```bash
-npx expo start
+```powershell
+npx.cmd expo start
 ```
 - **Android**: Scan the terminal QR code with the Expo Go app.
 - **iOS**: Scan the terminal QR code with the native iOS Camera app to open Expo Go.
@@ -192,6 +207,16 @@ Test coverage includes:
 - `calculateNetBalances`: Expense additions and settlement offsets.
 - `calculatePairwiseBalances`: Direct and reciprocal debt netting.
 - `simplifyDebts`: 3-person chains (A→B→C reduced to A→C) and circular elimination.
+- Invite helpers (`tests/members.test.ts`): email keys and moving a placeholder member onto a real account.
+
+### Multi-user sync test (real Firebase)
+
+Creates throwaway accounts in the Firebase project, performs the same reads/writes as the app, checks 38 visibility rules (group members, members added later, email invites, 1-to-1 expenses, outsiders blocked, live updates), then deletes the accounts and data:
+
+```powershell
+npm run test:sync
+```
+Requires `.env` and deployed rules.
 
 ---
 
@@ -207,12 +232,16 @@ You can generate a direct installable `.apk` file that your friends can download
    npm install -g eas-cli
    eas login
    ```
-2. Build the preview APK:
-   ```bash
-   eas build -p android --profile preview
+2. Make sure the Firebase keys exist as EAS environment variables (builds can't read your local `.env`). The `preview` profile uses the `preview` environment:
+   ```powershell
+   npx.cmd eas-cli env:list --environment preview
    ```
-3. Once the build finishes on Expo servers (usually 3–5 minutes), EAS will give you a public URL (e.g. `https://expo.dev/artifacts/eas/...apk`).
-4. **Send that URL or the APK file directly to your friends via WhatsApp / Telegram / Email**. They can tap "Install" and open the app directly.
+3. Build the preview APK:
+   ```powershell
+   npx.cmd eas-cli build -p android --profile preview
+   ```
+4. Once the build finishes on Expo servers (often 10–20 minutes on the free tier), EAS gives you a build page with an **Install** button and a direct `https://expo.dev/artifacts/eas/...apk` link. Each build has its own link, so regenerate any QR code after rebuilding.
+5. **Send that URL or the APK file directly to your friends via WhatsApp / Telegram / Email**. They can tap "Install" and open the app directly.
 
 ---
 
