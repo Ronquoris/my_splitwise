@@ -39,6 +39,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "test": "jest --runInBand",
+    "test:sync": "npx tsx scripts/sync-test.ts",
     "seed": "npx ts-node scripts/seed.ts"
   },
   "private": true
