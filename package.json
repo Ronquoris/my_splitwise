@@ -46,6 +46,7 @@
     "web": "expo start --web",
     "test": "jest --runInBand",
     "test:sync": "npx tsx scripts/sync-test.ts",
+    "update:preview": "npx eas-cli update --channel preview --message",
     "seed": "npx ts-node scripts/seed.ts"
   },
   "private": true

@@ -2,7 +2,16 @@
 
 A private, simple Splitwise-style expense sharing app for a small group of friends, built for **iOS and Android from ONE codebase** using **React Native**, **Expo** (managed workflow, Expo Router), and **Firebase Realtime Database**.
 
-Runs natively in **Expo Go** with zero custom native modules, allowing friends to test and use it immediately without needing app store approval.
+Share it as an Android APK (EAS build) or open the web version on any phone, including iPhone: **https://mysplitwise-d4fc1.web.app**. No app store needed.
+
+### New in 1.1
+- **Currency per group** (default ₹ INR); dashboard totals are shown per currency, never mixed.
+- **Group settings**: rename, change currency (until the first expense), remove members, leave, delete. Removing/leaving is blocked until that person is settled up.
+- **Receipt photos** on expenses, **weekly/monthly repeating expenses** (copies are added automatically when due).
+- **Search and CSV export** on the Expenses tab.
+- **Push notifications** when others add or change things (see setup below), **forgot password**, **offline start** with your last synced data, and a status bar for sync errors / offline / demo mode.
+- Every action is saved as **one atomic update** (record + indexes + activity), built by pure functions in [`src/logic/writes.ts`](src/logic/writes.ts); security rules also **validate the data**.
+- Offline demo mode only appears in builds **without** Firebase keys.
 
 ---
 
@@ -25,7 +34,7 @@ Runs natively in **Expo Go** with zero custom native modules, allowing friends t
    - Edit and delete expenses with realtime recalculation of all balances.
 3. **Smart Balances Engine (Client-Side)**:
    - **Dashboard**: Net balance hero card, Total I Am Owed (green), and Total I Owe (red).
-   - **Per-person balances**: *"Rahul owes you $4.50"* / *"You owe Amit $12.00"*.
+   - **Per-person balances**: *"Rahul owes you ₹450.00"* / *"You owe Amit ₹1200.00"*.
    - **Per-group balances**: View balances specifically within a selected group.
    - **Simplify Debts**: Cash-flow minimization algorithm that mathematically eliminates circular and multi-party intermediate debts into the minimal number of transfers.
 4. **Settle Up**:
@@ -211,7 +220,7 @@ Test coverage includes:
 
 ### Multi-user sync test (real Firebase)
 
-Creates throwaway accounts in the Firebase project, performs the same reads/writes as the app, checks 38 visibility rules (group members, members added later, email invites, 1-to-1 expenses, outsiders blocked, live updates), then deletes the accounts and data:
+Creates throwaway accounts in the Firebase project, saves data with the same write builders as the app, and runs 62 checks (group members, members added later, email invites, 1-to-1 expenses, outsiders blocked, live updates, validation rules, receipts, remove/leave/delete group, recurring copies without duplicates), then deletes the accounts and data:
 
 ```powershell
 npm run test:sync
@@ -219,6 +228,35 @@ npm run test:sync
 Requires `.env` and deployed rules.
 
 ---
+
+## 🔔 Push notifications (one-time setup)
+
+The app registers each phone's Expo push token and notifies the other people involved. On Android, Expo needs a Firebase Cloud Messaging key once:
+
+1. Firebase Console → Project settings → **Service accounts** → **Generate new private key** (keep this file private, never commit it).
+2. Upload it to Expo:
+   ```powershell
+   npx.cmd eas-cli credentials -p android
+   ```
+   Choose the `preview` build profile → **Google Service Account** → **Manage your Google Service Account Key for Push Notifications (FCM V1)** → upload the JSON.
+
+`google-services.json` (already in the repo) is the public Android client config. Until the key is uploaded, phones only get local notifications while the app is in the background.
+
+## 🌐 Web version (iPhone)
+
+```powershell
+npx.cmd expo export -p web
+npx.cmd firebase-tools deploy --only hosting
+```
+Served at https://mysplitwise-d4fc1.web.app. App routes are not cached, so every deploy shows up immediately.
+
+## ⚡ Over-the-air updates
+
+JavaScript-only fixes can be sent to installed APKs without reinstalling:
+```powershell
+npm run update:preview -- "Short description of the fix"
+```
+Updates only reach builds with the same app `version` (currently 1.1.0). Bump `version` in `app.json` and build a new APK whenever native modules change.
 
 ## 👥 Sharing the App with Friends
 
