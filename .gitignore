@@ -47,3 +47,6 @@ MySplitwise-Android-QR.png
 # generated native folders
 /ios
 /android
+
+# Firebase deploy cache
+.firebase/
