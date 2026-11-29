@@ -1,4 +1,12 @@
 export type CurrencyCode = 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD';
+export const SUPPORTED_CURRENCIES: CurrencyCode[] = ['INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD'];
+export const DEFAULT_CURRENCY: CurrencyCode = 'INR';
+
+export type RecurrenceFrequency = 'weekly' | 'monthly';
+export interface Recurrence {
+  frequency: RecurrenceFrequency;
+  nextDate: string; // YYYY-MM-DD of the next copy to create
+}
 
 export interface UserProfile {
   id: string;
@@ -20,6 +28,7 @@ export interface Group {
   name: string;
   createdBy: string;
   createdAt: number;
+  currency?: CurrencyCode;
   members: Record<string, boolean | { name?: string; email?: string; isGuest?: boolean }>;
 }
 
@@ -37,6 +46,9 @@ export interface Expense {
   splits: Record<string, number>; // memberId -> amount owed
   splitType?: SplitType;
   splitDetails?: Record<string, number>; // raw inputs: percentages or shares if applicable
+  recurrence?: Recurrence; // set on the template of a recurring expense
+  recurringFrom?: string; // id of the template this copy was generated from
+  hasReceipt?: boolean; // photo stored at receipts/{id}
   createdBy: string;
   createdAt: number;
   updatedAt?: number;
@@ -48,6 +60,7 @@ export interface Settlement {
   to: string; // memberId who received
   amount: number; // Integer in smallest currency unit
   date: string; // ISO date string YYYY-MM-DD
+  currency?: CurrencyCode;
   groupId?: string;
   notes?: string;
   createdBy: string;
@@ -58,7 +71,13 @@ export type ActivityType =
   | 'expense_added'
   | 'expense_updated'
   | 'expense_deleted'
-  | 'settlement_added';
+  | 'settlement_added'
+  | 'group_created'
+  | 'group_updated'
+  | 'group_deleted'
+  | 'member_added'
+  | 'member_removed'
+  | 'member_left';
 
 export interface Activity {
   id: string;
@@ -93,6 +112,8 @@ export interface PairwiseDebt {
   to: string; // Creditor ID
   toName: string;
   amount: number; // Integer in smallest currency unit
+  currency?: CurrencyCode;
+  groupId?: string;
 }
 
 export interface OverallBalance {

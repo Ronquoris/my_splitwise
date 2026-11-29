@@ -8,7 +8,11 @@
       ".read": "auth != null && query.orderByChild == 'email' && query.equalTo != null && query.limitToFirst == 1",
       "$uid": {
         ".read": "auth != null",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['name', 'email'])",
+        "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 60" },
+        "email": { ".validate": "newData.isString() && newData.val() === newData.val().toLowerCase()" },
+        "pushToken": { ".validate": "newData.isString() && newData.val().length <= 200" }
       }
     },
 
@@ -16,7 +20,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$groupId": {
-          ".write": "auth != null && (auth.uid === $uid || root.child('groups/' + $groupId + '/members/' + auth.uid).exists())",
+          ".write": "auth != null && (auth.uid === $uid || root.child('groups/' + $groupId + '/members/' + auth.uid).exists() || newData.parent().parent().parent().child('groups/' + $groupId + '/members/' + auth.uid).exists())",
           ".validate": "newData.val() === true"
         }
       }
@@ -26,7 +30,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$expenseId": {
-          ".write": "auth != null && (auth.uid === $uid || root.child('expenses/' + $expenseId + '/createdBy').val() === auth.uid || root.child('expenses/' + $expenseId + '/paidBy/' + auth.uid).exists() || root.child('expenses/' + $expenseId + '/splits/' + auth.uid).exists())",
+          ".write": "auth != null && (auth.uid === $uid || root.child('expenses/' + $expenseId + '/createdBy').val() === auth.uid || root.child('expenses/' + $expenseId + '/paidBy/' + auth.uid).exists() || root.child('expenses/' + $expenseId + '/splits/' + auth.uid).exists() || newData.parent().parent().parent().child('expenses/' + $expenseId + '/createdBy').val() === auth.uid || newData.parent().parent().parent().child('expenses/' + $expenseId + '/paidBy/' + auth.uid).exists() || newData.parent().parent().parent().child('expenses/' + $expenseId + '/splits/' + auth.uid).exists())",
           ".validate": "newData.val() === true"
         }
       }
@@ -36,7 +40,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$settlementId": {
-          ".write": "auth != null && (auth.uid === $uid || root.child('settlements/' + $settlementId + '/createdBy').val() === auth.uid || root.child('settlements/' + $settlementId + '/from').val() === auth.uid || root.child('settlements/' + $settlementId + '/to').val() === auth.uid)",
+          ".write": "auth != null && (auth.uid === $uid || root.child('settlements/' + $settlementId + '/createdBy').val() === auth.uid || root.child('settlements/' + $settlementId + '/from').val() === auth.uid || root.child('settlements/' + $settlementId + '/to').val() === auth.uid || newData.parent().parent().parent().child('settlements/' + $settlementId + '/createdBy').val() === auth.uid)",
           ".validate": "newData.val() === true"
         }
       }
@@ -46,7 +50,8 @@
       "$emailKey": {
         ".read": "auth != null && auth.token.email != null && auth.token.email.toLowerCase().replace('.', ',') === $emailKey",
         "$groupId": {
-          ".write": "auth != null && (root.child('groups/' + $groupId + '/members/' + auth.uid).exists() || (auth.token.email != null && auth.token.email.toLowerCase().replace('.', ',') === $emailKey && !newData.exists()))"
+          ".write": "auth != null && (root.child('groups/' + $groupId + '/members/' + auth.uid).exists() || newData.parent().parent().parent().child('groups/' + $groupId + '/members/' + auth.uid).exists() || (auth.token.email != null && auth.token.email.toLowerCase().replace('.', ',') === $emailKey && !newData.exists()))",
+          ".validate": "newData.hasChildren(['memberId', 'groupName', 'invitedBy', 'createdAt'])"
         }
       }
     },
@@ -55,9 +60,15 @@
       "$groupId": {
         ".read": "auth != null && (data.child('members/' + auth.uid).exists() || data.child('createdBy').val() === auth.uid)",
         ".write": "auth != null && ((!data.exists() && newData.child('createdBy').val() === auth.uid && newData.child('members/' + auth.uid).exists()) || data.child('members/' + auth.uid).exists() || data.child('createdBy').val() === auth.uid)",
+        ".validate": "newData.hasChildren(['name', 'createdBy', 'createdAt', 'members'])",
+        "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 60" },
+        "createdBy": { ".validate": "newData.isString()" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "currency": { ".validate": "newData.isString() && newData.val().matches(/^(INR|USD|EUR|GBP|CAD|AUD)$/)" },
         "members": {
           "$memberId": {
-            ".write": "auth != null && auth.uid === $memberId && auth.token.email != null && root.child('invites/' + auth.token.email.toLowerCase().replace('.', ',') + '/' + $groupId).exists()"
+            ".write": "auth != null && auth.uid === $memberId && auth.token.email != null && root.child('invites/' + auth.token.email.toLowerCase().replace('.', ',') + '/' + $groupId).exists()",
+            ".validate": "newData.hasChild('name') && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 60"
           }
         }
       }
@@ -69,7 +80,32 @@
       "$expenseId": {
         ".read": "auth != null && (data.child('createdBy').val() === auth.uid || (data.child('groupId').exists() && root.child('groups/' + data.child('groupId').val() + '/members/' + auth.uid).exists()) || data.child('splits/' + auth.uid).exists() || data.child('paidBy/' + auth.uid).exists())",
         ".write": "auth != null && ((!data.exists() && newData.child('createdBy').val() === auth.uid) || data.child('createdBy').val() === auth.uid || (data.child('groupId').exists() && root.child('groups/' + data.child('groupId').val() + '/members/' + auth.uid).exists()) || data.child('splits/' + auth.uid).exists() || data.child('paidBy/' + auth.uid).exists())",
-        ".validate": "!newData.child('groupId').exists() || root.child('groups/' + newData.child('groupId').val() + '/members/' + auth.uid).exists()"
+        ".validate": "newData.hasChildren(['description', 'amount', 'currency', 'date', 'paidBy', 'splits', 'createdBy', 'createdAt']) && (!newData.child('groupId').exists() || root.child('groups/' + newData.child('groupId').val() + '/members/' + auth.uid).exists())",
+        "description": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200" },
+        "amount": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 1000000000000" },
+        "currency": { ".validate": "newData.isString() && newData.val().matches(/^(INR|USD|EUR|GBP|CAD|AUD)$/)" },
+        "date": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)" },
+        "category": { ".validate": "newData.isString() && newData.val().length <= 40" },
+        "groupId": { ".validate": "newData.isString()" },
+        "createdBy": { ".validate": "newData.isString()" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "paidBy": { "$member": { ".validate": "newData.isNumber() && newData.val() >= 0" } },
+        "splits": { "$member": { ".validate": "newData.isNumber() && newData.val() >= 0" } },
+        "splitDetails": { "$member": { ".validate": "newData.isNumber() && newData.val() >= 0" } },
+        "hasReceipt": { ".validate": "newData.isBoolean()" },
+        "recurrence": {
+          ".validate": "newData.hasChildren(['frequency', 'nextDate'])",
+          "frequency": { ".validate": "newData.isString() && newData.val().matches(/^(weekly|monthly)$/)" },
+          "nextDate": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)" }
+        }
+      }
+    },
+
+    "receipts": {
+      "$expenseId": {
+        ".read": "auth != null && (root.child('expenses/' + $expenseId + '/createdBy').val() === auth.uid || root.child('expenses/' + $expenseId + '/paidBy/' + auth.uid).exists() || root.child('expenses/' + $expenseId + '/splits/' + auth.uid).exists() || (root.child('expenses/' + $expenseId + '/groupId').exists() && root.child('groups/' + root.child('expenses/' + $expenseId + '/groupId').val() + '/members/' + auth.uid).exists()))",
+        ".write": "auth != null && (root.child('expenses/' + $expenseId + '/createdBy').val() === auth.uid || root.child('expenses/' + $expenseId + '/paidBy/' + auth.uid).exists() || root.child('expenses/' + $expenseId + '/splits/' + auth.uid).exists() || (root.child('expenses/' + $expenseId + '/groupId').exists() && root.child('groups/' + root.child('expenses/' + $expenseId + '/groupId').val() + '/members/' + auth.uid).exists()))",
+        ".validate": "newData.hasChildren(['data', 'uploadedBy', 'uploadedAt']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length < 1000000 && newData.child('uploadedBy').val() === auth.uid"
       }
     },
 
@@ -79,7 +115,13 @@
       "$settlementId": {
         ".read": "auth != null && (data.child('from').val() === auth.uid || data.child('to').val() === auth.uid || data.child('createdBy').val() === auth.uid || (data.child('groupId').exists() && root.child('groups/' + data.child('groupId').val() + '/members/' + auth.uid).exists()))",
         ".write": "auth != null && ((!data.exists() && newData.child('createdBy').val() === auth.uid) || data.child('createdBy').val() === auth.uid || data.child('from').val() === auth.uid || data.child('to').val() === auth.uid || (data.child('groupId').exists() && root.child('groups/' + data.child('groupId').val() + '/members/' + auth.uid).exists()))",
-        ".validate": "!newData.child('groupId').exists() || root.child('groups/' + newData.child('groupId').val() + '/members/' + auth.uid).exists()"
+        ".validate": "newData.hasChildren(['from', 'to', 'amount', 'date', 'createdBy', 'createdAt']) && newData.child('from').val() !== newData.child('to').val() && (!newData.child('groupId').exists() || root.child('groups/' + newData.child('groupId').val() + '/members/' + auth.uid).exists())",
+        "from": { ".validate": "newData.isString()" },
+        "to": { ".validate": "newData.isString()" },
+        "amount": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 1000000000000" },
+        "currency": { ".validate": "newData.isString() && newData.val().matches(/^(INR|USD|EUR|GBP|CAD|AUD)$/)" },
+        "date": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)" },
+        "notes": { ".validate": "newData.isString() && newData.val().length <= 300" }
       }
     },
 
@@ -88,7 +130,11 @@
       ".read": "auth != null && ((query.orderByChild == 'groupId' && query.equalTo != null && root.child('groups/' + query.equalTo + '/members/' + auth.uid).exists()) || (query.orderByChild == 'actorId' && query.equalTo == auth.uid))",
       "$activityId": {
         ".read": "auth != null && (data.child('actorId').val() === auth.uid || (data.child('groupId').exists() && root.child('groups/' + data.child('groupId').val() + '/members/' + auth.uid).exists()))",
-        ".write": "auth != null && !data.exists() && newData.child('actorId').val() === auth.uid"
+        ".write": "auth != null && !data.exists() && newData.child('actorId').val() === auth.uid",
+        ".validate": "newData.hasChildren(['type', 'description', 'actorId', 'actorName', 'targetId', 'createdAt'])",
+        "type": { ".validate": "newData.isString() && newData.val().length <= 30" },
+        "description": { ".validate": "newData.isString() && newData.val().length <= 300" },
+        "createdAt": { ".validate": "newData.isNumber()" }
       }
     }
   }

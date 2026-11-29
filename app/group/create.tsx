@@ -6,11 +6,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
 import { Text, ThemedInput, ThemedButton, useTheme, Card } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useData } from '../../src/context/DataContext';
+import { CurrencyPicker } from '../../src/components/CurrencyPicker';
+import { CurrencyCode } from '../../src/types';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -24,11 +26,12 @@ interface PendingMember {
 
 export default function CreateGroupScreen() {
   const { user } = useAuth();
-  const { createGroup, findUserByEmail } = useData();
+  const { createGroup, findUserByEmail, defaultCurrency } = useData();
   const { colors } = useTheme();
   const router = useRouter();
 
   const [groupName, setGroupName] = useState('');
+  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency);
   const [members, setMembers] = useState<PendingMember[]>([]);
   const [inputMemberName, setInputMemberName] = useState('');
   const [inputMemberEmail, setInputMemberEmail] = useState('');
@@ -90,7 +93,7 @@ export default function CreateGroupScreen() {
 
     setSubmitting(true);
     try {
-      const newGroupId = await createGroup(groupName.trim(), members);
+      const newGroupId = await createGroup(groupName.trim(), members, currency);
       router.replace(`/group/${newGroupId}`);
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to create group.');
@@ -129,8 +132,11 @@ export default function CreateGroupScreen() {
               placeholder="e.g. Goa Trip, Flat 301, Dinner Club"
               value={groupName}
               onChangeText={setGroupName}
+              maxLength={60}
               autoFocus
             />
+            <Text style={[styles.label, { color: colors.textSecondary, marginTop: 14 }]}>CURRENCY</Text>
+            <CurrencyPicker value={currency} onChange={setCurrency} />
           </Card>
 
           {/* Add Members Card */}

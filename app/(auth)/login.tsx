@@ -6,8 +6,8 @@ import {
   Platform,
   ScrollView,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
 import { Text, ThemedInput, ThemedButton, useTheme, Card } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useRouter } from 'expo-router';
@@ -16,7 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 export default function LoginScreen() {
   const { colors, isDark } = useTheme();
-  const { signIn, signInDemo, error, clearError } = useAuth();
+  const { signIn, signInDemo, resetPassword, demoAvailable, error, clearError } = useAuth();
   const router = useRouter();
 
   const [email, setEmail] = useState('');
@@ -34,6 +34,25 @@ export default function LoginScreen() {
       await signIn(email.trim(), password.trim());
     } catch (err: any) {
       // Handled in context
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!email.trim()) {
+      Alert.alert('Enter your email', 'Type the email you signed up with above, then tap "Forgot password?" again.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await resetPassword(email.trim());
+      Alert.alert(
+        'Check your email',
+        `If an account exists for ${email.trim()}, a password reset link is on its way. Check your spam folder too.`
+      );
+    } catch (err: any) {
+      Alert.alert('Could not send reset email', err.message || 'Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -96,23 +115,31 @@ export default function LoginScreen() {
             </View>
 
             <View style={styles.inputGroup}>
-              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Password</Text>
+              <View style={styles.passwordLabelRow}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary, marginBottom: 0 }]}>Password</Text>
+                <TouchableOpacity onPress={handleForgotPassword} disabled={submitting} hitSlop={8}>
+                  <Text style={[styles.forgotLink, { color: colors.primary }]}>Forgot password?</Text>
+                </TouchableOpacity>
+              </View>
               <ThemedInput
                 placeholder="••••••••"
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
+                onSubmitEditing={handleLogin}
+                returnKeyType="go"
               />
             </View>
 
             <ThemedButton
-              title={submitting ? 'Signing in...' : 'Sign In'}
+              title={submitting ? 'Please wait...' : 'Sign In'}
               onPress={handleLogin}
               disabled={submitting}
               style={styles.submitBtn}
             />
 
-            {/* Quick Demo Pre-fill */}
+            {/* Quick Demo (only in builds without Firebase keys) */}
+            {demoAvailable && (
             <View style={[styles.demoSection, { borderTopColor: colors.cardBorder }]}>
               <Text style={[styles.demoTitle, { color: colors.textSecondary }]}>
                 Instant One-Tap Demo Login:
@@ -140,6 +167,7 @@ export default function LoginScreen() {
                 </TouchableOpacity>
               </View>
             </View>
+            )}
           </Card>
 
           {/* Switch to Register */}
@@ -220,6 +248,16 @@ const styles = StyleSheet.create({
   },
   submitBtn: {
     marginTop: 8,
+  },
+  passwordLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  forgotLink: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   demoSection: {
     marginTop: 20,

@@ -2,7 +2,7 @@
   "expo": {
     "name": "MySplitwise",
     "slug": "my-splitwise",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mysplitwise",
@@ -17,6 +17,7 @@
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "package": "com.mysplitwise.app",
+      "googleServicesFile": "./google-services.json",
       "predictiveBackGestureEnabled": false
     },
     "web": {
@@ -32,6 +33,22 @@
           "image": "./assets/images/splash-icon.png",
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
+        }
+      ],
+      "expo-status-bar",
+      "expo-web-browser",
+      "expo-sharing",
+      [
+        "expo-notifications",
+        {
+          "color": "#2563EB"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "MySplitwise needs access to your photos to attach receipt images to expenses.",
+          "cameraPermission": "MySplitwise needs the camera to take photos of receipts."
         }
       ]
     ],

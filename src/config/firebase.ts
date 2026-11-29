@@ -22,6 +22,13 @@ const firebaseConfig = {
   appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '1:123456789012:web:abcdef123456',
 };
 
+/**
+ * True when real Firebase keys were provided (via .env locally or EAS env vars in builds).
+ * Offline demo mode is only offered when this is false.
+ */
+export const isFirebaseConfigured =
+  !!process.env.EXPO_PUBLIC_FIREBASE_API_KEY && !process.env.EXPO_PUBLIC_FIREBASE_API_KEY.includes('Placeholder');
+
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
 let auth: Auth;

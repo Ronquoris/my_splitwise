@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Text, Card, useTheme, ThemedInput } from '../../components/Themed';
-import { SplitType, GroupMember } from '../types';
+import { SplitType, GroupMember, CurrencyCode, DEFAULT_CURRENCY } from '../types';
 import {
   calculateEqualSplit,
   calculateExactSplit,
   calculatePercentageSplit,
   calculateSharesSplit,
 } from '../logic/splits';
-import { formatCurrency, parseToCents, centsToInputString } from '../logic/formatters';
+import { formatCurrency, parseToCents, centsToInputString, currencySymbol } from '../logic/formatters';
 import { Ionicons } from '@expo/vector-icons';
 
 interface SplitModeSelectorProps {
@@ -18,6 +18,7 @@ interface SplitModeSelectorProps {
   onSplitTypeChange: (type: SplitType) => void;
   splits: Record<string, number>; // memberId -> amount in cents
   onSplitsChange: (splits: Record<string, number>, isValid: boolean) => void;
+  currency?: CurrencyCode;
 }
 
 export const SplitModeSelector: React.FC<SplitModeSelectorProps> = ({
@@ -27,6 +28,7 @@ export const SplitModeSelector: React.FC<SplitModeSelectorProps> = ({
   onSplitTypeChange,
   splits,
   onSplitsChange,
+  currency = DEFAULT_CURRENCY,
 }) => {
   const { colors, isDark } = useTheme();
 
@@ -175,10 +177,10 @@ export const SplitModeSelector: React.FC<SplitModeSelectorProps> = ({
           ]}
         >
           {isSumValid
-            ? `Splits match total (${formatCurrency(totalAmount, 'USD')})`
+            ? `Splits match total (${formatCurrency(totalAmount, currency)})`
             : diff > 0
-            ? `${formatCurrency(diff, 'USD')} remaining to allocate`
-            : `${formatCurrency(Math.abs(diff), 'USD')} over total amount`}
+            ? `${formatCurrency(diff, currency)} remaining to allocate`
+            : `${formatCurrency(Math.abs(diff), currency)} over total amount`}
         </Text>
       </View>
 
@@ -228,7 +230,7 @@ export const SplitModeSelector: React.FC<SplitModeSelectorProps> = ({
 
               {splitType === 'EXACT' && (
                 <View style={styles.inputWithPrefix}>
-                  <Text style={[styles.prefix, { color: colors.textSecondary }]}>$</Text>
+                  <Text style={[styles.prefix, { color: colors.textSecondary }]}>{currencySymbol(currency)}</Text>
                   <ThemedInput
                     style={styles.numericInput}
                     keyboardType="decimal-pad"
@@ -289,7 +291,7 @@ export const SplitModeSelector: React.FC<SplitModeSelectorProps> = ({
               {/* Calculated share readout */}
               <View style={styles.shareReadout}>
                 <Text style={[styles.shareAmount, { color: colors.text }]}>
-                  {formatCurrency(memberShare, 'USD')}
+                  {formatCurrency(memberShare, currency)}
                 </Text>
               </View>
             </View>

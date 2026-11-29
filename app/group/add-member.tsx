@@ -5,8 +5,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
 import { Text, ThemedInput, ThemedButton, useTheme, Card } from '../../components/Themed';
 import { useData } from '../../src/context/DataContext';
 import { Ionicons } from '@expo/vector-icons';

@@ -94,7 +94,7 @@ export default function GroupsScreen() {
                       </Text>
                       <Text style={[styles.groupMeta, { color: colors.textSecondary }]}>
                         {memberCount} {memberCount === 1 ? 'member' : 'members'} • {groupExpCount}{' '}
-                        {groupExpCount === 1 ? 'expense' : 'expenses'}
+                        {groupExpCount === 1 ? 'expense' : 'expenses'} • {group.currency || 'INR'}
                       </Text>
                     </View>
                   </View>
@@ -106,7 +106,7 @@ export default function GroupsScreen() {
                           you are owed
                         </Text>
                         <Text style={[styles.balanceAmount, { color: colors.owed }]}>
-                          +{formatCurrency(groupBalances.netBalance, 'USD')}
+                          +{formatCurrency(groupBalances.netBalance, group.currency)}
                         </Text>
                       </View>
                     ) : owes ? (
@@ -115,7 +115,7 @@ export default function GroupsScreen() {
                           you owe
                         </Text>
                         <Text style={[styles.balanceAmount, { color: colors.owe }]}>
-                          -{formatCurrency(Math.abs(groupBalances.netBalance), 'USD')}
+                          -{formatCurrency(Math.abs(groupBalances.netBalance), group.currency)}
                         </Text>
                       </View>
                     ) : (

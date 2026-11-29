@@ -5,13 +5,14 @@ import * as SplashScreen from 'expo-splash-screen';
 import { useColorScheme, View, ActivityIndicator } from 'react-native';
 import { AuthProvider, useAuth } from '../src/context/AuthContext';
 import { DataProvider } from '../src/context/DataContext';
+import { SyncBanner } from '../src/components/SyncBanner';
 import Colors from '../constants/Colors';
 import { StatusBar } from 'expo-status-bar';
 
 export { ErrorBoundary } from 'expo-router';
 
 export const unstable_settings = {
-  initialRouteName: '(tabs)',
+  anchor: '(tabs)',
 };
 
 SplashScreen.preventAutoHideAsync();
@@ -44,9 +45,9 @@ function NavigationProtector() {
   }
 
   return (
+    <View style={{ flex: 1 }}>
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="(auth)" options={{ headerShown: false }} />
 
       {/* Modals & Screens */}
       <Stack.Screen
@@ -91,7 +92,16 @@ function NavigationProtector() {
           headerShown: false,
         }}
       />
+      <Stack.Screen
+        name="group/edit"
+        options={{
+          presentation: 'modal',
+          headerShown: false,
+        }}
+      />
     </Stack>
+    <SyncBanner />
+    </View>
   );
 }
 

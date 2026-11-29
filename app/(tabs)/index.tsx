@@ -5,8 +5,8 @@ import {
   ScrollView,
   RefreshControl,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
 import { Text, useTheme, Card, ThemedButton } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useData } from '../../src/context/DataContext';
@@ -20,7 +20,7 @@ import { useRouter } from 'expo-router';
 export default function DashboardScreen() {
   const { user, signOut } = useAuth();
   const {
-    overallBalance,
+    overallBalances,
     expenses,
     groups,
     usersMap,
@@ -107,11 +107,16 @@ export default function DashboardScreen() {
           </ThemedButton>
         </View>
 
-        {/* Balance Hero Card & Per-Person Balances */}
-        <BalanceCard
-          balance={overallBalance}
-          onSimplifyPress={() => setShowSimplifyModal(true)}
-        />
+        {/* Balance hero card & per-person balances: one per currency (never mixed) */}
+        {overallBalances.map(({ currency, balance }, i) => (
+          <BalanceCard
+            key={currency}
+            balance={balance}
+            currency={currency}
+            showCurrencyLabel={overallBalances.length > 1}
+            onSimplifyPress={i === 0 ? () => setShowSimplifyModal(true) : undefined}
+          />
+        ))}
 
         {/* Recent Activity / Expenses Preview */}
         <View style={styles.sectionHeader}>

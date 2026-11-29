@@ -1,11 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { AppState } from 'react-native';
 import {
   ref,
   onValue,
   push,
-  set,
   update,
-  remove,
   get,
   query,
   orderByChild,
@@ -13,6 +12,7 @@ import {
   limitToFirst,
   DataSnapshot,
 } from 'firebase/database';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { db } from '../config/firebase';
 import { useAuth } from './AuthContext';
 import {
@@ -25,22 +25,44 @@ import {
   GroupBalances,
   PairwiseDebt,
   GroupMember,
+  CurrencyCode,
+  DEFAULT_CURRENCY,
 } from '../types';
+import { calculateNetBalances, calculateGroupBalances, simplifyDebts } from '../logic/balances';
+import { emailToKey } from '../logic/members';
 import {
-  calculateNetBalances,
-  calculateOverallBalances,
-  calculateGroupBalances,
-  simplifyDebts,
-} from '../logic/balances';
+  Actor,
+  NewMember,
+  Updates,
+  buildAddExpense,
+  buildAddMember,
+  buildAddSettlement,
+  buildClaimInvite,
+  buildCreateGroup,
+  buildDeleteExpense,
+  buildDeleteGroup,
+  buildJoinFromInvite,
+  buildRecurringCopies,
+  buildRemoveMember,
+  buildSetReceipt,
+  buildUpdateExpense,
+  buildUpdateGroup,
+  expenseParticipants,
+  isRegisteredMemberId,
+  todayLocal,
+  applyUpdates,
+} from '../logic/writes';
 import {
-  emailToKey,
-  pendingMemberId,
-  migrateExpenseMember,
-  migrateSettlementMember,
-  toFirebase,
-} from '../logic/members';
+  CurrencyBalance,
+  expenseCurrency,
+  groupCurrency,
+  overallBalancesByCurrency,
+  settlementCurrency,
+} from '../logic/currency';
+import { notifyLocally, registerForPush, sendPush } from '../lib/notifications';
+import { DEMO_ACTIVITIES, DEMO_EXPENSES, DEMO_GROUPS, DEMO_SETTLEMENTS, DEMO_USERS_LIST } from './demoData';
 
-type NewMember = { name: string; email?: string; isGuest?: boolean; id?: string };
+export type { NewMember } from '../logic/writes';
 
 interface DataContextType {
   groups: Group[];
@@ -52,188 +74,51 @@ interface DataContextType {
   allRegisteredUsers: UserProfile[];
   loading: boolean;
   refreshing: boolean;
-  syncError: string | null;
   refresh: () => Promise<void>;
 
-  // Computed Balances
-  overallBalance: OverallBalance;
+  // Sync status
+  syncError: string | null;
+  clearSyncError: () => void;
+  isOnline: boolean;
+  /** Saves made while offline / not yet confirmed by the server. */
+  pendingWrites: number;
+
+  // Computed balances
+  overallBalance: OverallBalance; // first (most used) currency
+  overallBalances: CurrencyBalance[]; // one entry per currency, never mixed
   getGroupBalances: (groupId: string) => GroupBalances;
   getGroupSimplifiedDebts: (groupId: string) => PairwiseDebt[];
   getGroupMembers: (groupId: string) => GroupMember[];
+  getMemberGroupBalance: (groupId: string, memberId: string) => number;
+  defaultCurrency: CurrencyCode;
 
-  // Mutations
-  createGroup: (name: string, members: NewMember[]) => Promise<string>;
+  // Groups
+  createGroup: (name: string, members: NewMember[], currency?: CurrencyCode) => Promise<string>;
+  updateGroup: (groupId: string, changes: { name?: string; currency?: CurrencyCode }) => Promise<void>;
   addGroupMember: (groupId: string, member: NewMember) => Promise<void>;
+  removeGroupMember: (groupId: string, memberId: string) => Promise<void>;
+  leaveGroup: (groupId: string) => Promise<void>;
+  deleteGroup: (groupId: string) => Promise<void>;
+
+  // Expenses & settlements
   addExpense: (expense: Omit<Expense, 'id' | 'createdAt' | 'createdBy'>) => Promise<string>;
   updateExpense: (id: string, updates: Partial<Expense>) => Promise<void>;
   deleteExpense: (id: string) => Promise<void>;
   addSettlement: (settlement: Omit<Settlement, 'id' | 'createdAt' | 'createdBy'>) => Promise<string>;
+  setReceipt: (expenseId: string, dataUri: string | null) => Promise<void>;
+  getReceipt: (expenseId: string) => Promise<string | null>;
   findUserByEmail: (email: string) => Promise<UserProfile | null>;
 }
 
 // ---------------------------------------------------------------------------
-// Demo data (used only in offline demo mode, never written to Firebase)
-// ---------------------------------------------------------------------------
-const now = Date.now();
-const dayMs = 24 * 60 * 60 * 1000;
-
-const DEFAULT_USERS: UserProfile[] = [
-  { id: 'user_alex', name: 'Alex Johnson', email: 'alex@test.com' },
-  { id: 'user_sarah', name: 'Sarah Connor', email: 'sarah@test.com' },
-  { id: 'user_rahul', name: 'Rahul Sharma', email: 'rahul@test.com' },
-];
-
-const DEFAULT_GROUPS: Group[] = [
-  {
-    id: 'group_goa_trip',
-    name: 'Trip to Goa',
-    createdBy: 'user_alex',
-    createdAt: now - 7 * dayMs,
-    members: {
-      user_alex: { name: 'Alex Johnson', email: 'alex@test.com', isGuest: false },
-      user_sarah: { name: 'Sarah Connor', email: 'sarah@test.com', isGuest: false },
-      user_rahul: { name: 'Rahul Sharma', email: 'rahul@test.com', isGuest: false },
-      guest_priya: { name: 'Priya', isGuest: true },
-    },
-  },
-  {
-    id: 'group_flat_402',
-    name: 'Flat 402',
-    createdBy: 'user_sarah',
-    createdAt: now - 6 * dayMs,
-    members: {
-      user_alex: { name: 'Alex Johnson', email: 'alex@test.com', isGuest: false },
-      user_sarah: { name: 'Sarah Connor', email: 'sarah@test.com', isGuest: false },
-    },
-  },
-];
-
-const DEFAULT_EXPENSES: Expense[] = [
-  {
-    id: 'exp_resort_villa',
-    groupId: 'group_goa_trip',
-    description: 'Beach Resort Villa',
-    amount: 32000,
-    currency: 'USD',
-    date: '2026-10-20',
-    category: 'travel',
-    paidBy: { user_alex: 32000 },
-    splits: { user_alex: 8000, user_sarah: 8000, user_rahul: 8000, guest_priya: 8000 },
-    splitType: 'EQUAL',
-    createdBy: 'user_alex',
-    createdAt: now - 5 * dayMs,
-  },
-  {
-    id: 'exp_seafood_dinner',
-    groupId: 'group_goa_trip',
-    description: "Fisherman's Wharf Seafood Dinner",
-    amount: 12000,
-    currency: 'USD',
-    date: '2026-10-21',
-    category: 'food',
-    paidBy: { user_sarah: 12000 },
-    splits: { user_alex: 3000, user_sarah: 3000, user_rahul: 3000, guest_priya: 3000 },
-    splitType: 'EQUAL',
-    createdBy: 'user_sarah',
-    createdAt: now - 4 * dayMs,
-  },
-  {
-    id: 'exp_scooter_rental',
-    groupId: 'group_goa_trip',
-    description: 'Scooter Rentals',
-    amount: 4500,
-    currency: 'USD',
-    date: '2026-10-22',
-    category: 'transport',
-    paidBy: { user_rahul: 4500 },
-    splits: { user_alex: 1500, user_sarah: 1500, guest_priya: 1500 },
-    splitType: 'EXACT',
-    createdBy: 'user_rahul',
-    createdAt: now - 3 * dayMs,
-  },
-  {
-    id: 'exp_wifi_flat',
-    groupId: 'group_flat_402',
-    description: 'Fiber Internet & Utilities',
-    amount: 6000,
-    currency: 'USD',
-    date: '2026-10-24',
-    category: 'utilities',
-    paidBy: { user_alex: 6000 },
-    splits: { user_alex: 3000, user_sarah: 3000 },
-    splitType: 'PERCENTAGE',
-    createdBy: 'user_alex',
-    createdAt: now - 2 * dayMs,
-  },
-];
-
-const DEFAULT_SETTLEMENTS: Settlement[] = [
-  {
-    id: 'set_rahul_to_alex',
-    from: 'user_rahul',
-    to: 'user_alex',
-    amount: 5000,
-    date: '2026-10-25',
-    groupId: 'group_goa_trip',
-    notes: 'Paid via Venmo for Goa trip',
-    createdBy: 'user_rahul',
-    createdAt: now - 1 * dayMs,
-  },
-];
-
-const DEFAULT_ACTIVITIES: Activity[] = [
-  {
-    id: 'act_1',
-    type: 'expense_added',
-    description: 'Created group "Trip to Goa"',
-    actorId: 'user_alex',
-    actorName: 'Alex Johnson',
-    groupId: 'group_goa_trip',
-    targetId: 'group_goa_trip',
-    createdAt: now - 7 * dayMs,
-  },
-  {
-    id: 'act_2',
-    type: 'expense_added',
-    description: 'Added expense "Beach Resort Villa" ($320.00)',
-    actorId: 'user_alex',
-    actorName: 'Alex Johnson',
-    groupId: 'group_goa_trip',
-    targetId: 'exp_resort_villa',
-    createdAt: now - 5 * dayMs,
-  },
-  {
-    id: 'act_3',
-    type: 'expense_added',
-    description: 'Added expense "Fisherman\'s Wharf Seafood Dinner" ($120.00)',
-    actorId: 'user_sarah',
-    actorName: 'Sarah Connor',
-    groupId: 'group_goa_trip',
-    targetId: 'exp_seafood_dinner',
-    createdAt: now - 4 * dayMs,
-  },
-  {
-    id: 'act_4',
-    type: 'settlement_added',
-    description: 'Rahul Sharma paid Alex Johnson $50.00',
-    actorId: 'user_rahul',
-    actorName: 'Rahul Sharma',
-    groupId: 'group_goa_trip',
-    targetId: 'set_rahul_to_alex',
-    createdAt: now - 1 * dayMs,
-  },
-];
-
-// ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
-const today = () => new Date().toISOString().split('T')[0];
-
 const parseGroup = (id: string, val: any): Group => ({
   id,
   name: val.name || 'Unnamed Group',
   createdBy: val.createdBy || '',
   createdAt: val.createdAt || 0,
+  currency: val.currency || undefined,
   members: val.members || {},
 });
 
@@ -242,13 +127,16 @@ const parseExpense = (id: string, val: any): Expense => ({
   groupId: val.groupId || undefined,
   description: val.description || 'Expense',
   amount: Number(val.amount) || 0,
-  currency: val.currency || 'USD',
-  date: val.date || today(),
+  currency: val.currency || DEFAULT_CURRENCY,
+  date: val.date || todayLocal(),
   category: val.category || 'other',
   paidBy: val.paidBy || {},
   splits: val.splits || {},
   splitType: val.splitType || 'EQUAL',
   splitDetails: val.splitDetails,
+  recurrence: val.recurrence || undefined,
+  recurringFrom: val.recurringFrom || undefined,
+  hasReceipt: !!val.hasReceipt || undefined,
   createdBy: val.createdBy || '',
   createdAt: val.createdAt || 0,
   updatedAt: val.updatedAt,
@@ -259,7 +147,8 @@ const parseSettlement = (id: string, val: any): Settlement => ({
   from: val.from,
   to: val.to,
   amount: Number(val.amount) || 0,
-  date: val.date || today(),
+  date: val.date || todayLocal(),
+  currency: val.currency || undefined,
   groupId: val.groupId || undefined,
   notes: val.notes,
   createdBy: val.createdBy || '',
@@ -300,18 +189,41 @@ function putBucket<T>(setter: BucketSetter<T>, bucket: string, items: Record<str
   });
 }
 
+/** Drop cached buckets that no longer correspond to a listener (e.g. a group you were removed from). */
+function pruneBuckets<T>(setter: BucketSetter<T>, keep: (bucket: string) => boolean) {
+  setter((prev) => {
+    const keys = Object.keys(prev);
+    if (keys.every(keep)) return prev;
+    const next: Buckets<T> = {};
+    for (const k of keys) if (keep(k)) next[k] = prev[k];
+    return next;
+  });
+}
+
 function flatten<T extends { id: string }>(buckets: Buckets<T>): T[] {
   const byId: Record<string, T> = {};
   for (const b of Object.values(buckets)) Object.assign(byId, b);
   return Object.values(byId);
 }
 
-const DEMO = 'demo';
-const demoId = (prefix: string) =>
-  `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+// ---------------------------------------------------------------------------
+// Demo mode: an in-memory tree that receives exactly the same multi-path updates
+// ---------------------------------------------------------------------------
+type DemoTree = Record<string, any>;
 
-const isRegisteredMemberId = (id: string, val: any) =>
-  !id.startsWith('guest_') && !id.startsWith('pending_') && !(val && typeof val === 'object' && val.isGuest);
+const byId = <T extends { id: string }>(list: T[]) => Object.fromEntries(list.map((x) => [x.id, x]));
+const initialDemoTree = (): DemoTree => ({
+  groups: byId(DEMO_GROUPS),
+  expenses: byId(DEMO_EXPENSES),
+  settlements: byId(DEMO_SETTLEMENTS),
+  activities: byId(DEMO_ACTIVITIES),
+  receipts: {},
+});
+
+const demoId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+const WRITE_TIMEOUT_MS = 4000;
+const cacheKey = (uid: string) => `@mysplitwise_cache_v1_${uid}`;
 
 const DataContext = createContext<DataContextType>({} as DataContextType);
 
@@ -323,126 +235,134 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [expenseBuckets, setExpenseBuckets] = useState<Buckets<Expense>>({});
   const [settlementBuckets, setSettlementBuckets] = useState<Buckets<Settlement>>({});
   const [activityBuckets, setActivityBuckets] = useState<Buckets<Activity>>({});
+  const [demoTree, setDemoTree] = useState<DemoTree>(initialDemoTree);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+  const [pendingWrites, setPendingWrites] = useState(0);
+  const pushTokenRef = useRef<string | null>(null);
+  const tokenCacheRef = useRef<Record<string, string | null>>({});
 
   const reportError = useCallback((where: string, err: any) => {
-    const msg = err?.message || String(err);
-    console.warn(`[sync] ${where}:`, msg);
+    const raw = err?.message || String(err);
+    console.warn(`[sync] ${where}:`, raw);
+    const msg = /permission/i.test(raw)
+      ? `Couldn't save ${where}: you don't have access (were you removed from the group?)`
+      : `Couldn't sync ${where}: ${raw}`;
     setSyncError(msg);
   }, []);
 
-  const resetAll = () => {
-    setGroupBuckets({});
-    setExpenseBuckets({});
-    setSettlementBuckets({});
-    setActivityBuckets({});
-    setSyncError(null);
-  };
+  const actor = useMemo<Actor | null>(
+    () => (user ? { id: user.id, name: user.name || 'Someone', email: (user.email || '').toLowerCase() } : null),
+    [user]
+  );
 
   // -------------------------------------------------------------------------
   // Invite claiming: someone added me by email before I registered.
   // -------------------------------------------------------------------------
   const claimingRef = useRef(false);
   const claimInvites = useCallback(async () => {
-    if (!user || isDemoMode || claimingRef.current) return;
-    const key = emailToKey(user.email || '');
+    if (!live || !actor || claimingRef.current) return;
+    const key = emailToKey(actor.email);
     if (!key) return;
     claimingRef.current = true;
     try {
       const snap = await get(ref(db, `invites/${key}`));
       if (!snap.exists()) return;
-      const invites = snap.val() as Record<string, { memberId: string }>;
-      for (const [groupId, invite] of Object.entries(invites)) {
+      for (const [groupId, invite] of Object.entries(snap.val() as Record<string, { memberId: string }>)) {
         try {
-          const placeholder = invite?.memberId;
-          // 1. Join the group as myself (allowed by the invite rule)
-          await set(ref(db, `groups/${groupId}/members/${user.id}`), {
-            name: user.name,
-            email: user.email.toLowerCase(),
-            isGuest: false,
-          });
-          await set(ref(db, `userGroups/${user.id}/${groupId}`), true);
-
-          // 2. Move any history recorded against the placeholder to my real id
-          if (placeholder && placeholder !== user.id) {
-            const [eSnap, sSnap] = await Promise.all([
-              get(query(ref(db, 'expenses'), orderByChild('groupId'), equalTo(groupId))),
-              get(query(ref(db, 'settlements'), orderByChild('groupId'), equalTo(groupId))),
-            ]);
-            const updates: Record<string, any> = {};
-            for (const exp of Object.values(snapshotToMap(eSnap, parseExpense))) {
-              const u = migrateExpenseMember(exp, placeholder, user.id);
-              if (u) for (const [f, v] of Object.entries(u)) updates[`expenses/${exp.id}/${f}`] = v ?? null;
-            }
-            for (const s of Object.values(snapshotToMap(sSnap, parseSettlement))) {
-              const u = migrateSettlementMember(s, placeholder, user.id);
-              if (u) for (const [f, v] of Object.entries(u)) updates[`settlements/${s.id}/${f}`] = v;
-            }
-            if (Object.keys(updates).length) await update(ref(db), updates);
-            await remove(ref(db, `groups/${groupId}/members/${placeholder}`));
-          }
-
-          // 3. Invite consumed
-          await remove(ref(db, `invites/${key}/${groupId}`));
+          // These need the server's confirmation before the next step can read the group.
+          await update(ref(db), buildJoinFromInvite({ groupId, actor }));
+          const [eSnap, sSnap] = await Promise.all([
+            get(query(ref(db, 'expenses'), orderByChild('groupId'), equalTo(groupId))),
+            get(query(ref(db, 'settlements'), orderByChild('groupId'), equalTo(groupId))),
+          ]);
+          await update(
+            ref(db),
+            buildClaimInvite({
+              groupId,
+              placeholderId: invite?.memberId,
+              actor,
+              emailKey: key,
+              expenses: Object.values(snapshotToMap(eSnap, parseExpense)),
+              settlements: Object.values(snapshotToMap(sSnap, parseSettlement)),
+            })
+          );
         } catch (err) {
-          reportError(`claiming invite for group ${groupId}`, err);
+          reportError('a group invite', err);
         }
       }
     } catch (err) {
-      reportError('loading invites', err);
+      reportError('your invites', err);
     } finally {
       claimingRef.current = false;
     }
-  }, [user, isDemoMode, reportError]);
+  }, [live, actor, reportError]);
 
   // -------------------------------------------------------------------------
-  // Realtime listeners
+  // Realtime listeners (live mode)
   // -------------------------------------------------------------------------
   useEffect(() => {
-    resetAll();
+    setGroupBuckets({});
+    setExpenseBuckets({});
+    setSettlementBuckets({});
+    setActivityBuckets({});
+    setSyncError(null);
+    setPendingWrites(0);
+    tokenCacheRef.current = {};
+    pushTokenRef.current = null;
 
     if (!user) {
       setLoading(false);
       return;
     }
-
     if (isDemoMode) {
-      // Offline demo: local-only sample data
-      const byId = <T extends { id: string }>(list: T[]) =>
-        Object.fromEntries(list.map((x) => [x.id, x])) as Record<string, T>;
-      setGroupBuckets({ [DEMO]: byId(DEFAULT_GROUPS) });
-      setExpenseBuckets({ [DEMO]: byId(DEFAULT_EXPENSES) });
-      setSettlementBuckets({ [DEMO]: byId(DEFAULT_SETTLEMENTS) });
-      setActivityBuckets({ [DEMO]: byId(DEFAULT_ACTIVITIES) });
+      setDemoTree(initialDemoTree());
       setLoading(false);
       return;
     }
 
     setLoading(true);
     const uid = user.id;
+    let cancelled = false;
+    let gotLiveGroups = false;
     const unsubs: Record<string, () => void> = {};
     const stop = (key: string) => {
       unsubs[key]?.();
       delete unsubs[key];
     };
-    const syncKeys = (prefix: string, wanted: string[], start: (id: string) => void) => {
+
+    // Offline-first: show the last synced data straight away.
+    AsyncStorage.getItem(cacheKey(uid))
+      .then((json) => {
+        if (cancelled || !json || gotLiveGroups) return;
+        const c = JSON.parse(json);
+        const fill = <T,>(setter: BucketSetter<T>, data?: Buckets<T>) =>
+          data && setter((prev) => (Object.keys(prev).length ? prev : data));
+        fill(setGroupBuckets, c.groups);
+        fill(setExpenseBuckets, c.expenses);
+        fill(setSettlementBuckets, c.settlements);
+        fill(setActivityBuckets, c.activities);
+        setLoading(false);
+      })
+      .catch(() => {});
+
+    unsubs['connected'] = onValue(ref(db, '.info/connected'), (s) => setIsOnline(s.val() === true));
+
+    const dropGroupBuckets = (gid: string) => {
+      putBucket(setGroupBuckets, gid, null);
+      putBucket(setExpenseBuckets, `g:${gid}`, null);
+      putBucket(setSettlementBuckets, `g:${gid}`, null);
+      putBucket(setActivityBuckets, `g:${gid}`, null);
+    };
+
+    const syncKeys = (prefix: string, wanted: string[], start: (id: string) => void, onRemove: (id: string) => void) => {
       const wantedSet = new Set(wanted);
       for (const key of Object.keys(unsubs)) {
         if (key.startsWith(prefix) && !wantedSet.has(key.slice(prefix.length))) {
           stop(key);
-          const id = key.slice(prefix.length);
-          if (prefix === 'grp:') {
-            putBucket(setGroupBuckets, id, null);
-            putBucket(setExpenseBuckets, `g:${id}`, null);
-            putBucket(setSettlementBuckets, `g:${id}`, null);
-            putBucket(setActivityBuckets, `g:${id}`, null);
-          } else if (prefix === 'uexp:') {
-            putBucket(setExpenseBuckets, `x:${id}`, null);
-          } else if (prefix === 'uset:') {
-            putBucket(setSettlementBuckets, `x:${id}`, null);
-          }
+          onRemove(key.slice(prefix.length));
         }
       }
       for (const id of wanted) if (!unsubs[prefix + id]) start(id);
@@ -452,12 +372,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const startGroup = (gid: string) => {
       const offs: (() => void)[] = [];
       const dropGroup = (err: any) => {
-        // Not (or no longer) a member — forget this group locally
         console.warn(`[sync] group ${gid} unavailable:`, err?.message);
-        putBucket(setGroupBuckets, gid, null);
-        putBucket(setExpenseBuckets, `g:${gid}`, null);
-        putBucket(setSettlementBuckets, `g:${gid}`, null);
-        putBucket(setActivityBuckets, `g:${gid}`, null);
+        dropGroupBuckets(gid);
       };
       offs.push(
         onValue(
@@ -473,21 +389,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         onValue(
           query(ref(db, 'expenses'), orderByChild('groupId'), equalTo(gid)),
           (snap) => putBucket(setExpenseBuckets, `g:${gid}`, snapshotToMap(snap, parseExpense)),
-          (err) => reportError(`expenses of group ${gid}`, err)
+          () => putBucket(setExpenseBuckets, `g:${gid}`, null)
         )
       );
       offs.push(
         onValue(
           query(ref(db, 'settlements'), orderByChild('groupId'), equalTo(gid)),
           (snap) => putBucket(setSettlementBuckets, `g:${gid}`, snapshotToMap(snap, parseSettlement)),
-          (err) => reportError(`settlements of group ${gid}`, err)
+          () => putBucket(setSettlementBuckets, `g:${gid}`, null)
         )
       );
       offs.push(
         onValue(
           query(ref(db, 'activities'), orderByChild('groupId'), equalTo(gid)),
           (snap) => putBucket(setActivityBuckets, `g:${gid}`, snapshotToMap(snap, parseActivity)),
-          (err) => reportError(`activity of group ${gid}`, err)
+          () => putBucket(setActivityBuckets, `g:${gid}`, null)
         )
       );
       unsubs[`grp:${gid}`] = () => offs.forEach((off) => off());
@@ -497,11 +413,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     unsubs['index:groups'] = onValue(
       ref(db, `userGroups/${uid}`),
       (snap) => {
-        syncKeys('grp:', snap.exists() ? Object.keys(snap.val()) : [], startGroup);
+        gotLiveGroups = true;
+        const wanted = snap.exists() ? Object.keys(snap.val()) : [];
+        const wantedSet = new Set(wanted);
+        syncKeys('grp:', wanted, startGroup, dropGroupBuckets);
+        // Remove anything restored from the offline cache for groups I'm no longer in
+        pruneBuckets(setGroupBuckets, (k) => wantedSet.has(k));
+        const keepGroupScoped = (k: string) => !k.startsWith('g:') || wantedSet.has(k.slice(2));
+        pruneBuckets(setExpenseBuckets, keepGroupScoped);
+        pruneBuckets(setSettlementBuckets, keepGroupScoped);
+        pruneBuckets(setActivityBuckets, keepGroupScoped);
         setLoading(false);
       },
       (err) => {
-        reportError('group list', err);
+        reportError('your groups', err);
         setLoading(false);
       }
     );
@@ -509,75 +434,120 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 2. Non-group expenses I'm part of
     unsubs['index:expenses'] = onValue(
       ref(db, `userExpenses/${uid}`),
-      (snap) =>
-        syncKeys('uexp:', snap.exists() ? Object.keys(snap.val()) : [], (id) => {
-          unsubs[`uexp:${id}`] = onValue(
-            ref(db, `expenses/${id}`),
-            (s) =>
-              putBucket(setExpenseBuckets, `x:${id}`, s.exists() ? { [id]: parseExpense(id, s.val()) } : null),
-            () => putBucket(setExpenseBuckets, `x:${id}`, null)
-          );
-        }),
-      (err) => reportError('personal expenses', err)
+      (snap) => {
+        const wanted = snap.exists() ? Object.keys(snap.val()) : [];
+        const wantedSet = new Set(wanted);
+        syncKeys(
+          'uexp:',
+          wanted,
+          (id) => {
+            unsubs[`uexp:${id}`] = onValue(
+              ref(db, `expenses/${id}`),
+              (s) => putBucket(setExpenseBuckets, `x:${id}`, s.exists() ? { [id]: parseExpense(id, s.val()) } : null),
+              () => putBucket(setExpenseBuckets, `x:${id}`, null)
+            );
+          },
+          (id) => putBucket(setExpenseBuckets, `x:${id}`, null)
+        );
+        pruneBuckets(setExpenseBuckets, (k) => !k.startsWith('x:') || wantedSet.has(k.slice(2)));
+      },
+      (err) => reportError('your 1-to-1 expenses', err)
     );
 
     // 3. Non-group settlements I'm part of
     unsubs['index:settlements'] = onValue(
       ref(db, `userSettlements/${uid}`),
-      (snap) =>
-        syncKeys('uset:', snap.exists() ? Object.keys(snap.val()) : [], (id) => {
-          unsubs[`uset:${id}`] = onValue(
-            ref(db, `settlements/${id}`),
-            (s) =>
-              putBucket(
-                setSettlementBuckets,
-                `x:${id}`,
-                s.exists() ? { [id]: parseSettlement(id, s.val()) } : null
-              ),
-            () => putBucket(setSettlementBuckets, `x:${id}`, null)
-          );
-        }),
-      (err) => reportError('personal settlements', err)
+      (snap) => {
+        const wanted = snap.exists() ? Object.keys(snap.val()) : [];
+        const wantedSet = new Set(wanted);
+        syncKeys(
+          'uset:',
+          wanted,
+          (id) => {
+            unsubs[`uset:${id}`] = onValue(
+              ref(db, `settlements/${id}`),
+              (s) =>
+                putBucket(setSettlementBuckets, `x:${id}`, s.exists() ? { [id]: parseSettlement(id, s.val()) } : null),
+              () => putBucket(setSettlementBuckets, `x:${id}`, null)
+            );
+          },
+          (id) => putBucket(setSettlementBuckets, `x:${id}`, null)
+        );
+        pruneBuckets(setSettlementBuckets, (k) => !k.startsWith('x:') || wantedSet.has(k.slice(2)));
+      },
+      (err) => reportError('your 1-to-1 settlements', err)
     );
 
     // 4. My own activity (covers non-group actions)
     unsubs['mine:activities'] = onValue(
       query(ref(db, 'activities'), orderByChild('actorId'), equalTo(uid)),
       (snap) => putBucket(setActivityBuckets, 'mine', snapshotToMap(snap, parseActivity)),
-      (err) => reportError('my activity', err)
+      (err) => reportError('your activity', err)
     );
 
     claimInvites();
 
+    // Push notifications: store this device's token so others can notify me.
+    registerForPush().then((token) => {
+      if (cancelled || !token) return;
+      pushTokenRef.current = token;
+      update(ref(db, `users/${uid}`), { pushToken: token }).catch(() => {});
+    });
+
     return () => {
+      cancelled = true;
       Object.keys(unsubs).forEach(stop);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, isDemoMode]);
 
+  // Save the latest synced data for offline start (debounced).
+  useEffect(() => {
+    if (!live || !user || loading) return;
+    const t = setTimeout(() => {
+      AsyncStorage.setItem(
+        cacheKey(user.id),
+        JSON.stringify({
+          groups: groupBuckets,
+          expenses: expenseBuckets,
+          settlements: settlementBuckets,
+          activities: activityBuckets,
+        })
+      ).catch(() => {});
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [live, user, loading, groupBuckets, expenseBuckets, settlementBuckets, activityBuckets]);
+
   // -------------------------------------------------------------------------
   // Derived data
   // -------------------------------------------------------------------------
-  const groups = useMemo(
-    () => flatten(groupBuckets).sort((a, b) => b.createdAt - a.createdAt),
-    [groupBuckets]
-  );
-  const expenses = useMemo(
-    () => flatten(expenseBuckets).sort((a, b) => b.createdAt - a.createdAt),
-    [expenseBuckets]
-  );
-  const settlements = useMemo(
-    () => flatten(settlementBuckets).sort((a, b) => b.createdAt - a.createdAt),
-    [settlementBuckets]
-  );
-  const activities = useMemo(
-    () => flatten(activityBuckets).sort((a, b) => b.createdAt - a.createdAt),
-    [activityBuckets]
-  );
+  const sortDesc = <T extends { createdAt: number }>(list: T[]) => list.sort((a, b) => b.createdAt - a.createdAt);
+
+  const groups = useMemo(() => {
+    if (isDemoMode) return sortDesc(Object.values(demoTree.groups || {}) as Group[]);
+    return sortDesc(flatten(groupBuckets));
+  }, [isDemoMode, demoTree, groupBuckets]);
+  // Everything inside a group is shown in the group's currency (see logic/currency.ts).
+  const expenses = useMemo(() => {
+    const list = isDemoMode
+      ? Object.values(demoTree.expenses || {}).map((e: any) => parseExpense(e.id, e))
+      : flatten(expenseBuckets);
+    return sortDesc(list.map((e) => ({ ...e, currency: expenseCurrency(e, groups) })));
+  }, [isDemoMode, demoTree, expenseBuckets, groups]);
+  const settlements = useMemo(() => {
+    const list = isDemoMode
+      ? Object.values(demoTree.settlements || {}).map((s: any) => parseSettlement(s.id, s))
+      : flatten(settlementBuckets);
+    return sortDesc(list.map((s) => ({ ...s, currency: settlementCurrency(s, groups) })));
+  }, [isDemoMode, demoTree, settlementBuckets, groups]);
+  const activities = useMemo(() => {
+    if (isDemoMode) return sortDesc(Object.values(demoTree.activities || {}) as Activity[]);
+    return sortDesc(flatten(activityBuckets));
+  }, [isDemoMode, demoTree, activityBuckets]);
 
   const allRegisteredUsers = useMemo(() => {
     const map: Record<string, UserProfile> = {};
-    if (isDemoMode) for (const u of DEFAULT_USERS) map[u.id] = u;
+    if (isDemoMode) for (const u of DEMO_USERS_LIST) map[u.id] = u;
     for (const g of groups) {
       for (const [id, val] of Object.entries(g.members || {})) {
         if (!isRegisteredMemberId(id, val) || map[id]) continue;
@@ -604,12 +574,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return map;
   }, [user, allRegisteredUsers, groups]);
 
-  const overallBalance = useMemo(() => {
-    if (!user) {
-      return { totalOwedToUser: 0, totalUserOwes: 0, netBalance: 0, peopleBalances: [] };
+  const defaultCurrency: CurrencyCode = useMemo(() => {
+    // The currency most of your groups use (ties: the more recent group), else INR.
+    const counts = new Map<CurrencyCode, number>();
+    for (const g of groups) {
+      const c = groupCurrency(g);
+      counts.set(c, (counts.get(c) || 0) + 1);
     }
-    return calculateOverallBalances(user.id, expenses, settlements, usersMap);
-  }, [user, expenses, settlements, usersMap]);
+    let best: CurrencyCode = DEFAULT_CURRENCY;
+    let bestN = 0;
+    for (const [c, n] of counts) {
+      if (n > bestN) {
+        best = c;
+        bestN = n;
+      }
+    }
+    return best;
+  }, [groups]);
+
+  const overallBalances = useMemo(() => {
+    if (!user) return [];
+    return overallBalancesByCurrency(user.id, expenses, settlements, usersMap, groups, defaultCurrency);
+  }, [user, expenses, settlements, usersMap, groups, defaultCurrency]);
+
+  const overallBalance: OverallBalance = overallBalances[0]?.balance || {
+    totalOwedToUser: 0,
+    totalUserOwes: 0,
+    netBalance: 0,
+    peopleBalances: [],
+  };
 
   const getGroupBalances = useCallback(
     (groupId: string): GroupBalances => {
@@ -625,20 +618,36 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user.id
       );
       balances.groupName = grp?.name || 'Group';
+      balances.pairwise = balances.pairwise.map((d) => ({ ...d, currency: groupCurrency(grp), groupId }));
       return balances;
     },
     [user, groups, expenses, settlements, usersMap]
   );
 
-  const getGroupSimplifiedDebts = useCallback(
-    (groupId: string): PairwiseDebt[] => {
-      const nets = calculateNetBalances(
+  const groupNets = useCallback(
+    (groupId: string) =>
+      calculateNetBalances(
         expenses.filter((e) => e.groupId === groupId),
         settlements.filter((s) => s.groupId === groupId)
-      );
-      return simplifyDebts(nets, usersMap);
+      ),
+    [expenses, settlements]
+  );
+
+  const getGroupSimplifiedDebts = useCallback(
+    (groupId: string): PairwiseDebt[] => {
+      const grp = groups.find((g) => g.id === groupId);
+      return simplifyDebts(groupNets(groupId), usersMap).map((d) => ({
+        ...d,
+        currency: groupCurrency(grp),
+        groupId,
+      }));
     },
-    [expenses, settlements, usersMap]
+    [groups, groupNets, usersMap]
+  );
+
+  const getMemberGroupBalance = useCallback(
+    (groupId: string, memberId: string) => Math.round(groupNets(groupId)[memberId] || 0),
+    [groupNets]
   );
 
   const getGroupMembers = useCallback(
@@ -654,17 +663,123 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isGuest: !!val.isGuest,
           };
         }
-        return {
-          id,
-          name: id === user?.id ? user?.name || 'You' : usersMap[id] || 'Member',
-          isGuest: false,
-        };
+        return { id, name: id === user?.id ? user?.name || 'You' : usersMap[id] || 'Member', isGuest: false };
       });
     },
     [groups, usersMap, user]
   );
 
-  // Realtime DB pushes changes automatically; refresh just re-checks pending invites.
+  // -------------------------------------------------------------------------
+  // Writing
+  // -------------------------------------------------------------------------
+  const newKey = (collection: string, prefix: string) =>
+    live ? (push(ref(db, collection)).key as string) : demoId(prefix);
+
+  const requireActor = (): Actor => {
+    if (!actor) throw new Error('You are signed out. Please sign in again.');
+    return actor;
+  };
+
+  /**
+   * Saves one multi-path update. Resolves when the server confirms, or after a few
+   * seconds if offline (the change is already visible locally and syncs later).
+   * Rejects if the server refuses it in time.
+   */
+  const apply = useCallback(
+    async (updates: Updates, label: string) => {
+      if (!Object.keys(updates).length) return;
+      if (!live) {
+        setDemoTree((t) => applyUpdates(t, updates));
+        return;
+      }
+      const op = update(ref(db), updates);
+      const outcome = await Promise.race([
+        op.then(() => 'saved' as const),
+        new Promise<'queued'>((resolve) => setTimeout(() => resolve('queued'), WRITE_TIMEOUT_MS)),
+      ]);
+      if (outcome === 'queued') {
+        setPendingWrites((n) => n + 1);
+        op.then(
+          () => {},
+          (err) => reportError(label, err)
+        ).finally(() => setPendingWrites((n) => Math.max(0, n - 1)));
+      }
+    },
+    [live, reportError]
+  );
+
+  /** Push-notify the other registered people involved (fire and forget). */
+  const notifyOthers = useCallback(
+    (recipientIds: string[], title: string, body: string) => {
+      if (!live || !actor) return;
+      const ids = Array.from(new Set(recipientIds)).filter((id) => id !== actor.id && isRegisteredMemberId(id));
+      if (!ids.length) return;
+      (async () => {
+        const tokens: string[] = [];
+        for (const id of ids) {
+          if (!(id in tokenCacheRef.current)) {
+            try {
+              const s = await get(ref(db, `users/${id}/pushToken`));
+              tokenCacheRef.current[id] = s.exists() ? String(s.val()) : null;
+            } catch {
+              tokenCacheRef.current[id] = null;
+            }
+          }
+          const t = tokenCacheRef.current[id];
+          if (t) tokens.push(t);
+        }
+        await sendPush(tokens, title, body);
+      })();
+    },
+    [live, actor]
+  );
+
+  const groupMemberIds = (groupId?: string) =>
+    Object.entries(groups.find((g) => g.id === groupId)?.members || {})
+      .filter(([id, v]) => isRegisteredMemberId(id, v))
+      .map(([id]) => id);
+
+  // Local notifications for others' changes while push isn't set up and the app is in the background.
+  const seenActivityRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!live || loading) return;
+    if (!seenActivityRef.current) {
+      seenActivityRef.current = new Set(activities.map((a) => a.id));
+      return;
+    }
+    for (const a of activities) {
+      if (seenActivityRef.current.has(a.id)) continue;
+      seenActivityRef.current.add(a.id);
+      if (a.actorId !== user?.id && !pushTokenRef.current && AppState.currentState !== 'active') {
+        notifyLocally(a.actorName, a.description);
+      }
+    }
+  }, [live, loading, activities, user?.id]);
+  useEffect(() => {
+    seenActivityRef.current = null;
+  }, [user?.id]);
+
+  // Recurring expenses: create copies that are due (idempotent, deterministic ids).
+  const recurringTriedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!actor || loading) return;
+    const today = todayLocal();
+    for (const e of expenses) {
+      const next = e.recurrence?.nextDate;
+      if (!next || next > today) continue;
+      const tryKey = `${e.id}:${next}`;
+      if (recurringTriedRef.current.has(tryKey)) continue;
+      recurringTriedRef.current.add(tryKey);
+      const built = buildRecurringCopies({ template: e, today, actor, now: Date.now() });
+      if (!built) continue;
+      apply(built.updates, `recurring "${e.description}"`).catch((err) =>
+        // Usually another member created the same copy a moment earlier.
+        console.log('[recurring] skipped:', err?.message || err)
+      );
+    }
+  }, [expenses, actor, loading, apply]);
+
+  // Manual refresh: Realtime DB already pushes changes; this re-checks invites and clears errors.
   const refresh = async () => {
     setRefreshing(true);
     setSyncError(null);
@@ -680,282 +795,218 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleanEmail) return null;
     if (live) {
       try {
-        const snap = await get(
-          query(ref(db, 'users'), orderByChild('email'), equalTo(cleanEmail), limitToFirst(1))
-        );
+        const snap = await get(query(ref(db, 'users'), orderByChild('email'), equalTo(cleanEmail), limitToFirst(1)));
         if (snap.exists()) {
           const [id, val] = Object.entries(snap.val() as Record<string, any>)[0];
           return { id, name: val.name || cleanEmail.split('@')[0], email: val.email };
         }
       } catch (err) {
-        reportError('user lookup', err);
+        reportError('the user lookup', err);
       }
     }
     return allRegisteredUsers.find((u) => u.email.toLowerCase() === cleanEmail) || null;
   };
 
-  // -------------------------------------------------------------------------
-  // Mutations
-  // -------------------------------------------------------------------------
-  const requireUser = () => {
-    if (!user) throw new Error('User not authenticated');
-    return user;
+  // ---- Groups --------------------------------------------------------------
+  const getGroup = (groupId: string) => {
+    const g = groups.find((x) => x.id === groupId);
+    if (!g) throw new Error('Group not found. It may have been deleted.');
+    return g;
   };
 
-  const newId = (collection: string, prefix: string) =>
-    live ? (push(ref(db, collection)).key as string) : demoId(prefix);
-
-  const logActivity = async (activity: Omit<Activity, 'id' | 'createdAt'>) => {
-    const id = newId('activities', 'act');
-    const record: Activity = { ...activity, id, createdAt: Date.now() };
-    if (!live) {
-      setActivityBuckets((prev) => ({ ...prev, [DEMO]: { ...prev[DEMO], [id]: record } }));
-      return;
-    }
-    try {
-      await set(ref(db, `activities/${id}`), toFirebase(record));
-    } catch (err) {
-      // Activity is non-critical; don't fail the user's action over it
-      reportError('activity log', err);
-    }
-  };
-
-  /**
-   * Resolves the member id + record to store, and the extra writes needed so the
-   * member can see the group (userGroups index, or an email invite).
-   */
-  const resolveMember = (groupId: string, groupName: string, m: NewMember) => {
-    const email = m.email?.trim().toLowerCase() || '';
-    const data = { name: m.name.trim(), email, isGuest: !!m.isGuest };
-    const extra: Record<string, any> = {};
-    let id: string;
-
-    if (m.id) {
-      id = m.id;
-      extra[`userGroups/${id}/${groupId}`] = true;
-    } else if (!m.isGuest && email && pendingMemberId(email)) {
-      id = pendingMemberId(email)!;
-      extra[`invites/${emailToKey(email)}/${groupId}`] = {
-        memberId: id,
-        groupName,
-        invitedBy: user?.id || '',
-        createdAt: Date.now(),
-      };
-    } else {
-      id = demoId('guest');
-      data.isGuest = true;
-    }
-    return { id, data, extra };
-  };
-
-  const createGroup = async (name: string, initialMembers: NewMember[]): Promise<string> => {
-    const me = requireUser();
-    const groupName = name.trim();
-    const groupId = newId('groups', 'group');
-
-    const members: Group['members'] = {
-      [me.id]: { name: me.name, email: me.email.toLowerCase(), isGuest: false },
-    };
-    const extra: Record<string, any> = { [`userGroups/${me.id}/${groupId}`]: true };
-    for (const m of initialMembers) {
-      if (m.id === me.id) continue;
-      const r = resolveMember(groupId, groupName, m);
-      members[r.id] = r.data;
-      Object.assign(extra, r.extra);
-    }
-
-    const group: Group = { id: groupId, name: groupName, createdBy: me.id, createdAt: Date.now(), members };
-
-    if (!live) {
-      setGroupBuckets((prev) => ({ ...prev, [DEMO]: { ...prev[DEMO], [groupId]: group } }));
-    } else {
-      // Group must exist first: the index/invite rules check membership in it.
-      await set(ref(db, `groups/${groupId}`), group);
-      await update(ref(db), extra);
-    }
-
-    await logActivity({
-      type: 'expense_added',
-      description: `Created group "${groupName}"`,
-      actorId: me.id,
-      actorName: me.name,
+  const createGroup = async (name: string, members: NewMember[], currency: CurrencyCode = DEFAULT_CURRENCY) => {
+    const me = requireActor();
+    const groupId = newKey('groups', 'group');
+    const { updates } = buildCreateGroup({
       groupId,
-      targetId: groupId,
+      activityId: newKey('activities', 'act'),
+      name,
+      currency,
+      actor: me,
+      members,
+      now: Date.now(),
+      makeGuestId: () => demoId('guest'),
     });
+    await apply(updates, `group "${name}"`);
+    notifyOthers(
+      members.map((m) => m.id || ''),
+      'Added to a group',
+      `${me.name} added you to "${name.trim()}"`
+    );
     return groupId;
   };
 
-  const addGroupMember = async (groupId: string, member: NewMember) => {
-    const me = requireUser();
-    const grp = groups.find((g) => g.id === groupId);
-    if (!grp) throw new Error('Group not found');
-
-    const email = member.email?.trim().toLowerCase();
-    const already = Object.entries(grp.members || {}).some(
-      ([id, v]) =>
-        (member.id && id === member.id) ||
-        (!!email && typeof v === 'object' && v?.email?.toLowerCase() === email)
+  const updateGroup = async (groupId: string, changes: { name?: string; currency?: CurrencyCode }) => {
+    const me = requireActor();
+    const group = getGroup(groupId);
+    if (changes.currency && changes.currency !== groupCurrency(group)) {
+      const used =
+        expenses.some((e) => e.groupId === groupId) || settlements.some((s) => s.groupId === groupId);
+      if (used) throw new Error('The currency can only be changed while the group has no expenses or payments.');
+    }
+    if (changes.name !== undefined && !changes.name.trim()) throw new Error('The group name cannot be empty.');
+    await apply(
+      buildUpdateGroup({ group, changes, actor: me, activityId: newKey('activities', 'act'), now: Date.now() }),
+      'the group changes'
     );
-    if (already) throw new Error(`${member.name} is already in this group.`);
+  };
 
-    const r = resolveMember(groupId, grp.name, member);
-
-    if (!live) {
-      setGroupBuckets((prev) => {
-        const bucket = prev[DEMO] || {};
-        const g = bucket[groupId];
-        if (!g) return prev;
-        return { ...prev, [DEMO]: { ...bucket, [groupId]: { ...g, members: { ...g.members, [r.id]: r.data } } } };
-      });
-    } else {
-      await update(ref(db), { [`groups/${groupId}/members/${r.id}`]: r.data, ...r.extra });
-    }
-
-    const note = r.id.startsWith('pending_') ? ' (invited — they will see it once they sign up)' : '';
-    await logActivity({
-      type: 'expense_added',
-      description: `Added "${r.data.name}" to the group${note}`,
-      actorId: me.id,
-      actorName: me.name,
-      groupId,
-      targetId: groupId,
+  const addGroupMember = async (groupId: string, member: NewMember) => {
+    const me = requireActor();
+    const group = getGroup(groupId);
+    const { updates, memberId } = buildAddMember({
+      group,
+      member,
+      actor: me,
+      activityId: newKey('activities', 'act'),
+      now: Date.now(),
+      makeGuestId: () => demoId('guest'),
     });
+    await apply(updates, `member "${member.name}"`);
+    notifyOthers([memberId], 'Added to a group', `${me.name} added you to "${group.name}"`);
   };
 
-  /** For expenses/settlements outside a group, index them for every registered participant. */
-  const participantIndex = (indexRoot: string, id: string, participantIds: string[], value: true | null) => {
-    const updates: Record<string, any> = {};
-    for (const pid of new Set(participantIds)) {
-      if (isRegisteredMemberId(pid, null)) updates[`${indexRoot}/${pid}/${id}`] = value;
+  const assertSettled = (groupId: string, memberId: string, who: string) => {
+    const bal = getMemberGroupBalance(groupId, memberId);
+    if (bal !== 0) {
+      throw new Error(`${who} still ${bal > 0 ? 'is owed money' : 'owes money'} in this group. Settle up first.`);
     }
-    return updates;
   };
-  const expenseParticipants = (e: Pick<Expense, 'paidBy' | 'splits' | 'createdBy'>) => [
-    ...Object.keys(e.paidBy || {}),
-    ...Object.keys(e.splits || {}),
-    e.createdBy,
-  ];
+
+  const removeGroupMember = async (groupId: string, memberId: string) => {
+    const me = requireActor();
+    const group = getGroup(groupId);
+    if (memberId !== me.id && group.createdBy !== me.id) {
+      throw new Error('Only the person who created the group can remove members.');
+    }
+    const name = usersMap[memberId] || 'This member';
+    assertSettled(groupId, memberId, memberId === me.id ? 'You' : name);
+    const remainingRegistered = Object.entries(group.members || {}).filter(
+      ([id, v]) => id !== memberId && isRegisteredMemberId(id, v)
+    );
+    if (remainingRegistered.length === 0) {
+      throw new Error('You are the last member. Delete the group instead.');
+    }
+    await apply(
+      buildRemoveMember({ group, memberId, actor: me, activityId: newKey('activities', 'act'), now: Date.now() }),
+      'the member change'
+    );
+    if (memberId !== me.id) notifyOthers([memberId], 'Removed from a group', `${me.name} removed you from "${group.name}"`);
+  };
+
+  const leaveGroup = async (groupId: string) => removeGroupMember(groupId, requireActor().id);
+
+  const deleteGroup = async (groupId: string) => {
+    const me = requireActor();
+    const group = getGroup(groupId);
+    if (group.createdBy !== me.id) throw new Error('Only the person who created the group can delete it.');
+    const recipients = groupMemberIds(groupId);
+    await apply(
+      buildDeleteGroup({
+        group,
+        expenses: expenses.filter((e) => e.groupId === groupId),
+        settlements: settlements.filter((s) => s.groupId === groupId),
+        actor: me,
+        activityId: newKey('activities', 'act'),
+        now: Date.now(),
+      }),
+      `deleting "${group.name}"`
+    );
+    notifyOthers(recipients, 'Group deleted', `${me.name} deleted "${group.name}"`);
+  };
+
+  // ---- Expenses ------------------------------------------------------------
+  const expenseRecipients = (e: Pick<Expense, 'groupId' | 'paidBy' | 'splits' | 'createdBy'>) =>
+    e.groupId ? groupMemberIds(e.groupId) : expenseParticipants(e);
 
   const addExpense = async (expense: Omit<Expense, 'id' | 'createdAt' | 'createdBy'>): Promise<string> => {
-    const me = requireUser();
-    const id = newId('expenses', 'exp');
-    const record: Expense = { ...expense, id, createdBy: me.id, createdAt: Date.now() };
-
-    if (!live) {
-      setExpenseBuckets((prev) => ({ ...prev, [DEMO]: { ...prev[DEMO], [id]: record } }));
-    } else {
-      await set(ref(db, `expenses/${id}`), toFirebase(record));
-      if (!record.groupId) {
-        await update(ref(db), participantIndex('userExpenses', id, expenseParticipants(record), true));
-      }
-    }
-
-    await logActivity({
-      type: 'expense_added',
-      description: `Added expense "${expense.description}" ($${(expense.amount / 100).toFixed(2)})`,
-      actorId: me.id,
-      actorName: me.name,
-      groupId: expense.groupId,
-      targetId: id,
-    });
+    const me = requireActor();
+    const id = newKey('expenses', 'exp');
+    const group = groups.find((g) => g.id === expense.groupId);
+    const record: Expense = {
+      ...expense,
+      currency: expense.groupId ? groupCurrency(group) : expense.currency || defaultCurrency,
+      id,
+      createdBy: me.id,
+      createdAt: Date.now(),
+    };
+    await apply(
+      buildAddExpense({ expense: record, actor: me, activityId: newKey('activities', 'act'), now: Date.now() }),
+      `"${expense.description}"`
+    );
+    notifyOthers(expenseRecipients(record), group?.name || 'New expense', `${me.name} added "${record.description}"`);
     return id;
   };
 
-  const updateExpense = async (id: string, updates: Partial<Expense>) => {
-    const me = requireUser();
+  const updateExpense = async (id: string, changes: Partial<Expense>) => {
+    const me = requireActor();
     const existing = expenses.find((e) => e.id === id);
-    const { id: _ignore, createdBy: _cb, createdAt: _ca, ...rest } = updates;
-    const changes = { ...rest, updatedAt: Date.now() };
-
-    if (!live) {
-      setExpenseBuckets((prev) => {
-        const next = { ...prev };
-        for (const [b, items] of Object.entries(next)) {
-          if (items[id]) next[b] = { ...items, [id]: { ...items[id], ...changes } };
-        }
-        return next;
-      });
-    } else {
-      await update(ref(db, `expenses/${id}`), toFirebase(changes));
-      const merged = { ...existing, ...changes } as Expense;
-      if (!merged.groupId) {
-        await update(ref(db), participantIndex('userExpenses', id, expenseParticipants(merged), true));
-      }
-    }
-
-    await logActivity({
-      type: 'expense_updated',
-      description: `Updated expense "${updates.description || existing?.description || 'Expense'}"`,
-      actorId: me.id,
-      actorName: me.name,
-      groupId: updates.groupId ?? existing?.groupId,
-      targetId: id,
+    if (!existing) throw new Error('Expense not found. It may have been deleted.');
+    const group = groups.find((g) => g.id === (changes.groupId ?? existing.groupId));
+    const normalized: Partial<Expense> = { ...changes };
+    if ('groupId' in changes && changes.groupId) normalized.currency = groupCurrency(group);
+    const { updates, merged } = buildUpdateExpense({
+      existing,
+      changes: normalized,
+      actor: me,
+      activityId: newKey('activities', 'act'),
+      now: Date.now(),
     });
+    await apply(updates, `"${merged.description}"`);
+    notifyOthers(
+      Array.from(new Set([...expenseRecipients(existing), ...expenseRecipients(merged)])),
+      group?.name || 'Expense updated',
+      `${me.name} updated "${merged.description}"`
+    );
   };
 
   const deleteExpense = async (id: string) => {
-    const me = requireUser();
-    const exp = expenses.find((e) => e.id === id);
-
-    if (!live) {
-      setExpenseBuckets((prev) => {
-        const next = { ...prev };
-        for (const [b, items] of Object.entries(next)) {
-          if (items[id]) {
-            const { [id]: _removed, ...restItems } = items;
-            next[b] = restItems;
-          }
-        }
-        return next;
-      });
-    } else {
-      // Remove index entries first: their rule checks the expense still exists.
-      if (exp && !exp.groupId) {
-        await update(ref(db), participantIndex('userExpenses', id, expenseParticipants(exp), null));
-      }
-      await remove(ref(db, `expenses/${id}`));
-    }
-
-    await logActivity({
-      type: 'expense_deleted',
-      description: `Deleted expense "${exp?.description || 'Expense'}"`,
-      actorId: me.id,
-      actorName: me.name,
-      groupId: exp?.groupId,
-      targetId: id,
-    });
+    const me = requireActor();
+    const existing = expenses.find((e) => e.id === id);
+    if (!existing) return;
+    await apply(
+      buildDeleteExpense({ existing, actor: me, activityId: newKey('activities', 'act'), now: Date.now() }),
+      `deleting "${existing.description}"`
+    );
+    const group = groups.find((g) => g.id === existing.groupId);
+    notifyOthers(expenseRecipients(existing), group?.name || 'Expense deleted', `${me.name} deleted "${existing.description}"`);
   };
 
-  const addSettlement = async (
-    settlement: Omit<Settlement, 'id' | 'createdAt' | 'createdBy'>
-  ): Promise<string> => {
-    const me = requireUser();
-    const id = newId('settlements', 'set');
-    const record: Settlement = { ...settlement, id, createdBy: me.id, createdAt: Date.now() };
-
-    if (!live) {
-      setSettlementBuckets((prev) => ({ ...prev, [DEMO]: { ...prev[DEMO], [id]: record } }));
-    } else {
-      await set(ref(db, `settlements/${id}`), toFirebase(record));
-      if (!record.groupId) {
-        await update(
-          ref(db),
-          participantIndex('userSettlements', id, [record.from, record.to, me.id], true)
-        );
-      }
-    }
-
-    const fromName = usersMap[settlement.from] || 'Someone';
-    const toName = usersMap[settlement.to] || 'Someone';
-    await logActivity({
-      type: 'settlement_added',
-      description: `${fromName} paid ${toName} $${(settlement.amount / 100).toFixed(2)}`,
-      actorId: me.id,
-      actorName: me.name,
-      groupId: settlement.groupId,
-      targetId: id,
-    });
+  const addSettlement = async (settlement: Omit<Settlement, 'id' | 'createdAt' | 'createdBy'>): Promise<string> => {
+    const me = requireActor();
+    const id = newKey('settlements', 'set');
+    const group = groups.find((g) => g.id === settlement.groupId);
+    const record: Settlement = {
+      ...settlement,
+      currency: settlement.groupId ? groupCurrency(group) : settlement.currency || defaultCurrency,
+      id,
+      createdBy: me.id,
+      createdAt: Date.now(),
+    };
+    const fromName = settlement.from === me.id ? me.name : usersMap[settlement.from] || 'Someone';
+    const toName = settlement.to === me.id ? me.name : usersMap[settlement.to] || 'Someone';
+    await apply(
+      buildAddSettlement({ settlement: record, actor: me, fromName, toName, activityId: newKey('activities', 'act'), now: Date.now() }),
+      'the payment'
+    );
+    notifyOthers(
+      settlement.groupId ? groupMemberIds(settlement.groupId) : [settlement.from, settlement.to],
+      group?.name || 'Payment recorded',
+      `${fromName} paid ${toName}`
+    );
     return id;
+  };
+
+  // By id: called right after addExpense, before the new expense reaches local state.
+  const setReceipt = async (expenseId: string, dataUri: string | null) => {
+    const me = requireActor();
+    await apply(buildSetReceipt({ expenseId, dataUri, actor: me, now: Date.now() }), 'the receipt photo');
+  };
+
+  const getReceipt = async (expenseId: string): Promise<string | null> => {
+    if (!live) return demoTree.receipts?.[expenseId]?.data || null;
+    const s = await get(ref(db, `receipts/${expenseId}/data`));
+    return s.exists() ? String(s.val()) : null;
   };
 
   return (
@@ -969,18 +1020,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         allRegisteredUsers,
         loading,
         refreshing,
-        syncError,
         refresh,
+        syncError,
+        clearSyncError: () => setSyncError(null),
+        isOnline: live ? isOnline : true,
+        pendingWrites,
         overallBalance,
+        overallBalances,
         getGroupBalances,
         getGroupSimplifiedDebts,
         getGroupMembers,
+        getMemberGroupBalance,
+        defaultCurrency,
         createGroup,
+        updateGroup,
         addGroupMember,
+        removeGroupMember,
+        leaveGroup,
+        deleteGroup,
         addExpense,
         updateExpense,
         deleteExpense,
         addSettlement,
+        setReceipt,
+        getReceipt,
         findUserByEmail,
       }}
     >

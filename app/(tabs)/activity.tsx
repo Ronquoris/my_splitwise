@@ -25,6 +25,18 @@ export default function ActivityScreen() {
         return { icon: 'trash', color: colors.owe, bg: isDark ? '#450A0A' : '#FEF2F2' };
       case 'settlement_added':
         return { icon: 'cash', color: '#10B981', bg: isDark ? '#064E3B' : '#ECFDF5' };
+      case 'group_created':
+        return { icon: 'people', color: colors.primary, bg: isDark ? '#1E293B' : '#EFF6FF' };
+      case 'group_updated':
+        return { icon: 'settings', color: colors.primary, bg: isDark ? '#1E293B' : '#EFF6FF' };
+      case 'group_deleted':
+        return { icon: 'trash-bin', color: colors.owe, bg: isDark ? '#450A0A' : '#FEF2F2' };
+      case 'member_added':
+        return { icon: 'person-add', color: colors.owed, bg: isDark ? '#064E3B' : '#ECFDF5' };
+      case 'member_removed':
+        return { icon: 'person-remove', color: colors.owe, bg: isDark ? '#450A0A' : '#FEF2F2' };
+      case 'member_left':
+        return { icon: 'exit', color: colors.textSecondary, bg: colors.neutralBg };
       default:
         return { icon: 'notifications', color: colors.textSecondary, bg: colors.neutralBg };
     }

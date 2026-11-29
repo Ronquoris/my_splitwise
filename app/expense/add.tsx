@@ -6,15 +6,25 @@ import {
   KeyboardAvoidingView,
   Platform,
   TouchableOpacity,
-  Alert,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
 import { Text, ThemedInput, ThemedButton, useTheme, Card } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useData } from '../../src/context/DataContext';
 import { SplitModeSelector } from '../../src/components/SplitModeSelector';
 import { CATEGORIES, getCategoryById } from '../../src/constants/Categories';
-import { SplitType, GroupMember } from '../../src/types';
-import { parseToCents, centsToInputString, formatCurrency } from '../../src/logic/formatters';
+import {
+  SplitType,
+  GroupMember,
+  CurrencyCode,
+  DEFAULT_CURRENCY,
+  Recurrence,
+  RecurrenceFrequency,
+} from '../../src/types';
+import { parseToCents, centsToInputString, formatCurrency, currencySymbol, isValidDate } from '../../src/logic/formatters';
+import { addPeriod, todayLocal } from '../../src/logic/writes';
+import { pickReceipt } from '../../src/lib/receipt';
+import { CurrencyPicker } from '../../src/components/CurrencyPicker';
 import { validatePaidBy } from '../../src/logic/splits';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -28,6 +38,8 @@ export default function AddExpenseScreen() {
     getGroupMembers,
     addExpense,
     updateExpense,
+    setReceipt,
+    defaultCurrency,
     usersMap,
     allRegisteredUsers,
   } = useData();
@@ -43,13 +55,37 @@ export default function AddExpenseScreen() {
   const [amountStr, setAmountStr] = useState(
     existingExpense ? centsToInputString(existingExpense.amount) : ''
   );
-  const [date, setDate] = useState(
-    existingExpense?.date || new Date().toISOString().split('T')[0]
-  );
+  const [date, setDate] = useState(existingExpense?.date || todayLocal());
   const [category, setCategory] = useState(existingExpense?.category || 'food');
   const [selectedGroupId, setSelectedGroupId] = useState<string>(
-    existingExpense?.groupId || params.defaultGroupId || (groups[0]?.id || '')
+    isEditing ? existingExpense?.groupId || '' : params.defaultGroupId || groups[0]?.id || ''
   );
+  const [directCurrency, setDirectCurrency] = useState<CurrencyCode>(
+    existingExpense && !existingExpense.groupId ? existingExpense.currency : defaultCurrency
+  );
+  const selectedGroup = groups.find((g) => g.id === selectedGroupId);
+  const currency: CurrencyCode = selectedGroup ? selectedGroup.currency || DEFAULT_CURRENCY : directCurrency;
+
+  // Repeat (only on the original, not on generated copies)
+  const canRepeat = !existingExpense?.recurringFrom;
+  const [repeat, setRepeat] = useState<'none' | RecurrenceFrequency>(existingExpense?.recurrence?.frequency || 'none');
+
+  // Receipt photo: undefined = unchanged, null = remove, string = new photo
+  const [receiptChange, setReceiptChange] = useState<string | null | undefined>(undefined);
+  const hasReceipt = receiptChange === undefined ? !!existingExpense?.hasReceipt : receiptChange !== null;
+  const [pickingReceipt, setPickingReceipt] = useState(false);
+
+  const handlePickReceipt = async (source: 'camera' | 'library') => {
+    setPickingReceipt(true);
+    try {
+      const data = await pickReceipt(source);
+      if (data) setReceiptChange(data);
+    } catch (err: any) {
+      Alert.alert('Receipt photo', err.message || 'Could not attach the photo.');
+    } finally {
+      setPickingReceipt(false);
+    }
+  };
 
   // Paid By State: single payer or multiple payers
   const [multiPayerMode, setMultiPayerMode] = useState(false);
@@ -116,7 +152,8 @@ export default function AddExpenseScreen() {
     }
     const map: Record<string, number> = {};
     participants.forEach((p) => {
-      map[p.id] = parseToCents(multiPaidInputStrings[p.id] || '0');
+      const cents = parseToCents(multiPaidInputStrings[p.id] || '0');
+      if (cents > 0) map[p.id] = cents; // people who paid nothing are not payers
     });
     return map;
   }, [multiPayerMode, singlePayerId, totalAmountInCents, participants, multiPaidInputStrings]);
@@ -135,7 +172,7 @@ export default function AddExpenseScreen() {
     if (!paidByCheck.valid) {
       Alert.alert(
         'Payer Mismatch',
-        `The sum of amounts paid (${formatCurrency(paidByCheck.sum, 'USD')}) does not match the total amount (${formatCurrency(totalAmountInCents, 'USD')}).`
+        `The sum of amounts paid (${formatCurrency(paidByCheck.sum, currency)}) does not match the total amount (${formatCurrency(totalAmountInCents, currency)}).`
       );
       return;
     }
@@ -143,32 +180,57 @@ export default function AddExpenseScreen() {
       Alert.alert('Invalid Splits', 'Please ensure all splits add up to the total amount.');
       return;
     }
+    if (!isValidDate(date)) {
+      Alert.alert('Invalid date', 'Please enter the date as YYYY-MM-DD, e.g. 2026-11-29.');
+      return;
+    }
+    const cleanSplits = Object.fromEntries(Object.entries(splits).filter(([, v]) => v > 0));
+    if (!selectedGroupId && Object.keys({ ...computedPaidBy, ...cleanSplits }).length < 2) {
+      Alert.alert('Add someone', 'An expense without a group needs at least one other person in the split.');
+      return;
+    }
+
+    // Recurrence: keep the schedule if the frequency is unchanged, otherwise start from this date.
+    let recurrence: Recurrence | undefined;
+    if (canRepeat && repeat !== 'none') {
+      const prev = existingExpense?.recurrence;
+      recurrence =
+        prev && prev.frequency === repeat ? prev : { frequency: repeat, nextDate: addPeriod(date, repeat) };
+    }
 
     setSubmitting(true);
     try {
+      let expenseId: string;
       if (isEditing && params.id) {
+        expenseId = params.id;
         await updateExpense(params.id, {
           description: description.trim(),
           amount: totalAmountInCents,
           date,
           category,
           groupId: selectedGroupId || undefined,
+          currency,
           paidBy: computedPaidBy,
-          splits,
+          splits: cleanSplits,
           splitType,
+          ...(canRepeat ? { recurrence } : {}),
         });
       } else {
-        await addExpense({
+        expenseId = await addExpense({
           description: description.trim(),
           amount: totalAmountInCents,
-          currency: 'USD',
+          currency,
           date,
           category,
           groupId: selectedGroupId || undefined,
           paidBy: computedPaidBy,
-          splits,
+          splits: cleanSplits,
           splitType,
+          recurrence,
         });
+      }
+      if (receiptChange !== undefined) {
+        await setReceipt(expenseId, receiptChange);
       }
       router.back();
     } catch (err: any) {
@@ -207,7 +269,7 @@ export default function AddExpenseScreen() {
           <Card style={styles.amountCard}>
             <Text style={[styles.amountLabel, { color: colors.textSecondary }]}>TOTAL AMOUNT</Text>
             <View style={styles.amountInputRow}>
-              <Text style={[styles.currencyPrefix, { color: colors.primary }]}>$</Text>
+              <Text style={[styles.currencyPrefix, { color: colors.primary }]}>{currencySymbol(currency)}</Text>
               <ThemedInput
                 placeholder="0.00"
                 value={amountStr}
@@ -227,6 +289,7 @@ export default function AddExpenseScreen() {
                 placeholder="e.g. Dinner at Mario's, Groceries, Flight tickets"
                 value={description}
                 onChangeText={setDescription}
+                maxLength={200}
               />
             </View>
 
@@ -243,6 +306,20 @@ export default function AddExpenseScreen() {
             <View style={styles.inputGroup}>
               <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Group</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll}>
+                <TouchableOpacity
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: selectedGroupId === '' ? colors.primary : colors.inputBg,
+                      borderColor: colors.cardBorder,
+                    },
+                  ]}
+                  onPress={() => setSelectedGroupId('')}
+                >
+                  <Text style={[styles.chipText, { color: selectedGroupId === '' ? '#FFFFFF' : colors.text }]}>
+                    No group (friends)
+                  </Text>
+                </TouchableOpacity>
                 {groups.map((g) => {
                   const isSelected = selectedGroupId === g.id;
                   return (
@@ -269,6 +346,14 @@ export default function AddExpenseScreen() {
                   );
                 })}
               </ScrollView>
+              {!selectedGroupId && (
+                <>
+                  <Text style={[styles.hintText, { color: colors.textSecondary }]}>
+                    Only the people you include in the split will see this expense.
+                  </Text>
+                  <CurrencyPicker value={directCurrency} onChange={setDirectCurrency} />
+                </>
+              )}
             </View>
 
             {/* Category Picker */}
@@ -361,7 +446,7 @@ export default function AddExpenseScreen() {
                       {p.id === user?.id ? 'You' : p.name}
                     </Text>
                     <View style={styles.payerInputWrapper}>
-                      <Text style={[styles.payerPrefix, { color: colors.textSecondary }]}>$</Text>
+                      <Text style={[styles.payerPrefix, { color: colors.textSecondary }]}>{currencySymbol(currency)}</Text>
                       <ThemedInput
                         style={styles.payerNumericInput}
                         keyboardType="decimal-pad"
@@ -385,11 +470,96 @@ export default function AddExpenseScreen() {
             splitType={splitType}
             onSplitTypeChange={setSplitType}
             splits={splits}
+            currency={currency}
             onSplitsChange={(newSplits, isValid) => {
               setSplits(newSplits);
               setIsSplitsValid(isValid);
             }}
           />
+
+          {/* Repeat & Receipt */}
+          <Card style={styles.formSection}>
+            {canRepeat && (
+              <View style={styles.inputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Repeat</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {(['none', 'weekly', 'monthly'] as const).map((r) => {
+                    const sel = repeat === r;
+                    return (
+                      <TouchableOpacity
+                        key={r}
+                        onPress={() => setRepeat(r)}
+                        style={[
+                          styles.chip,
+                          { backgroundColor: sel ? colors.primary : colors.inputBg, borderColor: colors.cardBorder },
+                        ]}
+                        accessibilityState={{ selected: sel }}
+                      >
+                        <Text style={[styles.chipText, { color: sel ? '#FFFFFF' : colors.text }]}>
+                          {r === 'none' ? 'Never' : r === 'weekly' ? 'Weekly' : 'Monthly'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {repeat !== 'none' && (
+                  <Text style={[styles.hintText, { color: colors.textSecondary }]}>
+                    A copy is added automatically every {repeat === 'weekly' ? 'week' : 'month'}
+                    {isValidDate(date)
+                      ? `, next on ${
+                          existingExpense?.recurrence?.frequency === repeat
+                            ? existingExpense.recurrence.nextDate
+                            : addPeriod(date, repeat)
+                        }`
+                      : ''}
+                    .
+                  </Text>
+                )}
+              </View>
+            )}
+
+            <View style={styles.inputGroup}>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Receipt photo</Text>
+              {hasReceipt ? (
+                <View style={styles.receiptRow}>
+                  <Ionicons name="image" size={18} color={colors.owed} />
+                  <Text style={{ color: colors.text, flex: 1 }}>
+                    {receiptChange ? 'New photo attached' : 'Photo attached'}
+                  </Text>
+                  <TouchableOpacity onPress={() => setReceiptChange(null)} hitSlop={8}>
+                    <Text style={{ color: colors.owe, fontWeight: '600' }}>Remove</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {Platform.OS !== 'web' && (
+                    <ThemedButton
+                      size="sm"
+                      variant="outline"
+                      onPress={() => handlePickReceipt('camera')}
+                      disabled={pickingReceipt}
+                      style={{ flex: 1, gap: 6 }}
+                    >
+                      <Ionicons name="camera-outline" size={16} color={colors.primary} />
+                      <Text style={{ color: colors.primary, fontWeight: '600' }}>Take photo</Text>
+                    </ThemedButton>
+                  )}
+                  <ThemedButton
+                    size="sm"
+                    variant="outline"
+                    onPress={() => handlePickReceipt('library')}
+                    disabled={pickingReceipt}
+                    style={{ flex: 1, gap: 6 }}
+                  >
+                    <Ionicons name="images-outline" size={16} color={colors.primary} />
+                    <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                      {pickingReceipt ? 'Processing...' : 'Choose photo'}
+                    </Text>
+                  </ThemedButton>
+                </View>
+              )}
+            </View>
+          </Card>
 
           {/* Action Button */}
           <ThemedButton
@@ -398,7 +568,7 @@ export default function AddExpenseScreen() {
                 ? 'Saving...'
                 : isEditing
                 ? 'Save Changes'
-                : `Save Expense (${formatCurrency(totalAmountInCents, 'USD')})`
+                : `Save Expense (${formatCurrency(totalAmountInCents, currency)})`
             }
             onPress={handleSave}
             disabled={submitting}
@@ -551,6 +721,17 @@ const styles = StyleSheet.create({
   saveBtn: {
     marginTop: 8,
     minHeight: 52,
+  },
+  hintText: {
+    fontSize: 12,
+    marginTop: 6,
+    lineHeight: 17,
+  },
+  receiptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 40,
   },
 });
 

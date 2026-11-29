@@ -1,17 +1,18 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Text, Card, useTheme } from '../../components/Themed';
-import { Expense } from '../types';
+import { CurrencyCode, DEFAULT_CURRENCY, Expense } from '../types';
 import { formatCurrency } from '../logic/formatters';
 import { CATEGORIES, getCategoryById } from '../constants/Categories';
 import { Ionicons } from '@expo/vector-icons';
 
 interface CategoryChartProps {
-  expenses: Expense[];
+  expenses: Expense[]; // all in `currency`
   currentUserId: string;
+  currency?: CurrencyCode;
 }
 
-export const CategoryChart: React.FC<CategoryChartProps> = ({ expenses, currentUserId }) => {
+export const CategoryChart: React.FC<CategoryChartProps> = ({ expenses, currentUserId, currency = DEFAULT_CURRENCY }) => {
   const { colors, isDark } = useTheme();
 
   // Aggregate user's share of expenses per category
@@ -54,7 +55,7 @@ export const CategoryChart: React.FC<CategoryChartProps> = ({ expenses, currentU
       <View style={styles.header}>
         <Text style={[styles.title, { color: colors.text }]}>Category Breakdown</Text>
         <Text style={[styles.totalSpend, { color: colors.text }]}>
-          {formatCurrency(totalUserSpending, 'USD')}
+          {formatCurrency(totalUserSpending, currency)}
         </Text>
       </View>
 
@@ -85,7 +86,7 @@ export const CategoryChart: React.FC<CategoryChartProps> = ({ expenses, currentU
 
             <View style={styles.legendRight}>
               <Text style={[styles.catAmount, { color: colors.text }]}>
-                {formatCurrency(cat.amount, 'USD')}
+                {formatCurrency(cat.amount, currency)}
               </Text>
               <Text style={[styles.catPercent, { color: colors.textSecondary }]}>
                 {cat.percentage.toFixed(0)}%

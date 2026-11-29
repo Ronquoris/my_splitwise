@@ -1,11 +1,14 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Alert,
+  Image,
+  Modal,
+  ActivityIndicator,
 } from 'react-native';
+import { Alert, confirmAsync } from '../../src/lib/dialogs';
 import { Text, useTheme, Card, ThemedButton } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useData } from '../../src/context/DataContext';
@@ -18,11 +21,35 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 export default function ExpenseDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user } = useAuth();
-  const { expenses, groups, usersMap, deleteExpense } = useData();
+  const { expenses, groups, usersMap, deleteExpense, updateExpense, getReceipt } = useData();
   const { colors, isDark } = useTheme();
   const router = useRouter();
 
   const expense = expenses.find((e) => e.id === id);
+  const [receipt, setReceipt] = useState<string | null>(null);
+  const [receiptState, setReceiptState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const hasReceipt = !!expense?.hasReceipt;
+
+  useEffect(() => {
+    let alive = true;
+    if (!hasReceipt || !id) {
+      setReceipt(null);
+      return;
+    }
+    setReceiptState('loading');
+    getReceipt(id)
+      .then((data) => {
+        if (!alive) return;
+        setReceipt(data);
+        setReceiptState(data ? 'idle' : 'error');
+      })
+      .catch(() => alive && setReceiptState('error'));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, hasReceipt]);
 
   if (!expense) {
     return (
@@ -155,6 +182,52 @@ export default function ExpenseDetailScreen() {
           </View>
         </Card>
 
+        {/* Repeat schedule */}
+        {(expense.recurrence || expense.recurringFrom) && (
+          <Card style={styles.sectionCard}>
+            <View style={styles.inlineRow}>
+              <Ionicons name="repeat" size={18} color={colors.primary} />
+              <Text style={[styles.partyName, { color: colors.text, flex: 1 }]}>
+                {expense.recurrence
+                  ? `Repeats ${expense.recurrence.frequency}. Next copy on ${formatDate(expense.recurrence.nextDate)}.`
+                  : 'Added automatically from a repeating expense.'}
+              </Text>
+            </View>
+            {expense.recurrence && (
+              <ThemedButton
+                size="sm"
+                variant="outline"
+                title="Stop repeating"
+                style={{ marginTop: 10 }}
+                onPress={async () => {
+                  if (!(await confirmAsync('Stop repeating?', 'No more copies will be added. Existing ones stay.', 'Stop'))) return;
+                  try {
+                    await updateExpense(expense.id, { recurrence: undefined });
+                  } catch (err: any) {
+                    Alert.alert('Error', err.message || 'Could not update the expense.');
+                  }
+                }}
+              />
+            )}
+          </Card>
+        )}
+
+        {/* Receipt photo */}
+        {hasReceipt && (
+          <Card style={styles.sectionCard}>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>Receipt</Text>
+            {receiptState === 'loading' && <ActivityIndicator color={colors.primary} />}
+            {receiptState === 'error' && (
+              <Text style={{ color: colors.textSecondary }}>Could not load the photo. Pull to refresh or try again later.</Text>
+            )}
+            {receipt && (
+              <TouchableOpacity onPress={() => setReceiptOpen(true)} accessibilityLabel="View receipt full screen">
+                <Image source={{ uri: receipt }} style={styles.receiptThumb} resizeMode="cover" />
+              </TouchableOpacity>
+            )}
+          </Card>
+        )}
+
         {/* Paid By Breakdown */}
         <Card style={styles.sectionCard}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Paid By</Text>
@@ -187,6 +260,13 @@ export default function ExpenseDetailScreen() {
           ))}
         </Card>
       </ScrollView>
+
+      <Modal visible={receiptOpen && !!receipt} transparent animationType="fade" onRequestClose={() => setReceiptOpen(false)}>
+        <TouchableOpacity style={styles.receiptOverlay} activeOpacity={1} onPress={() => setReceiptOpen(false)}>
+          {receipt && <Image source={{ uri: receipt }} style={styles.receiptFull} resizeMode="contain" />}
+          <Text style={styles.receiptClose}>Tap anywhere to close</Text>
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -227,6 +307,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 24,
     marginBottom: 16,
+  },
+  inlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  receiptThumb: {
+    width: '100%',
+    height: 220,
+    borderRadius: 12,
+    marginTop: 4,
+  },
+  receiptOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.92)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  receiptFull: {
+    width: '100%',
+    height: '85%',
+  },
+  receiptClose: {
+    color: '#FFFFFF',
+    marginTop: 12,
+    fontSize: 13,
   },
   catPill: {
     flexDirection: 'row',

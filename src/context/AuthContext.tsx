@@ -6,10 +6,11 @@ import {
   createUserWithEmailAndPassword,
   signOut as fbSignOut,
   updateProfile,
+  sendPasswordResetEmail,
 } from 'firebase/auth';
 import { ref, set, get } from 'firebase/database';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db } from '../config/firebase';
+import { auth, db, isFirebaseConfigured } from '../config/firebase';
 import { UserProfile } from '../types';
 
 interface AuthContextType {
@@ -20,10 +21,26 @@ interface AuthContextType {
   signUp: (name: string, email: string, pass: string) => Promise<void>;
   signInDemo: (email: string, name?: string) => Promise<void>;
   signOut: () => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   error: string | null;
   clearError: () => void;
   isDemoMode: boolean;
+  /** Demo login is only offered when the build has no real Firebase keys. */
+  demoAvailable: boolean;
 }
+
+const FRIENDLY_AUTH_ERRORS: Record<string, string> = {
+  'auth/invalid-credential': 'Wrong email or password.',
+  'auth/invalid-email': 'That email address is not valid.',
+  'auth/user-disabled': 'This account has been disabled.',
+  'auth/email-already-in-use': 'An account with this email already exists. Try signing in.',
+  'auth/weak-password': 'Password must be at least 6 characters.',
+  'auth/too-many-requests': 'Too many attempts. Wait a minute and try again.',
+  'auth/network-request-failed': 'No internet connection. Check your network and try again.',
+  'auth/missing-email': 'Enter your email address first.',
+};
+const friendlyAuthError = (err: any, fallback: string) =>
+  FRIENDLY_AUTH_ERRORS[err?.code] || err?.message || fallback;
 
 const DEMO_STORAGE_KEY = '@mysplitwise_demo_user';
 
@@ -45,6 +62,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     // Check if demo user was saved
     AsyncStorage.getItem(DEMO_STORAGE_KEY).then((saved) => {
+      if (saved && isFirebaseConfigured) {
+        // A demo session left over from an older build: real builds never use demo mode.
+        AsyncStorage.removeItem(DEMO_STORAGE_KEY).catch(() => {});
+        saved = null;
+      }
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
@@ -105,14 +127,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await AsyncStorage.removeItem(DEMO_STORAGE_KEY);
       setIsDemoMode(false);
     } catch (err: any) {
-      const errMsg = err.message || '';
-      // If placeholder API key is used, automatically offer demo login fallback
-      if (errMsg.includes('api-key-not-valid') || errMsg.includes('auth/invalid-api-key')) {
-        console.log('Firebase API key is placeholder; falling back to demo session.');
+      // Only builds without real Firebase keys fall back to the offline demo.
+      if (!isFirebaseConfigured) {
+        console.log('Firebase is not configured; using offline demo session.');
         await signInDemo(email.trim());
         return;
       }
-      setError(err.message || 'Failed to sign in. Please check your credentials.');
+      setError(friendlyAuthError(err, 'Failed to sign in. Please check your credentials.'));
       throw err;
     } finally {
       setLoading(false);
@@ -155,13 +176,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await AsyncStorage.removeItem(DEMO_STORAGE_KEY);
       setIsDemoMode(false);
     } catch (err: any) {
-      const errMsg = err.message || '';
-      if (errMsg.includes('api-key-not-valid') || errMsg.includes('auth/invalid-api-key')) {
-        console.log('Firebase API key is placeholder; falling back to demo session.');
+      if (!isFirebaseConfigured) {
+        console.log('Firebase is not configured; using offline demo session.');
         await signInDemo(email.trim(), name.trim());
         return;
       }
-      setError(err.message || 'Failed to sign up.');
+      setError(friendlyAuthError(err, 'Failed to sign up.'));
       throw err;
     } finally {
       setLoading(false);
@@ -178,6 +198,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsDemoMode(false);
   };
 
+  const resetPassword = async (email: string) => {
+    const clean = email.trim();
+    if (!clean) throw new Error(FRIENDLY_AUTH_ERRORS['auth/missing-email']);
+    if (!isFirebaseConfigured) throw new Error('Password reset is not available in demo mode.');
+    try {
+      await sendPasswordResetEmail(auth, clean);
+    } catch (err: any) {
+      // Don't reveal whether an account exists for this email.
+      if (err?.code === 'auth/user-not-found') return;
+      throw new Error(friendlyAuthError(err, 'Could not send the reset email.'));
+    }
+  };
+
   const clearError = () => setError(null);
 
   return (
@@ -190,9 +223,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signUp,
         signInDemo,
         signOut,
+        resetPassword,
         error,
         clearError,
         isDemoMode,
+        demoAvailable: !isFirebaseConfigured,
       }}
     >
       {children}

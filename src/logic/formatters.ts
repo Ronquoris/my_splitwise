@@ -1,4 +1,4 @@
-import { CurrencyCode } from '../types';
+import { CurrencyCode, DEFAULT_CURRENCY } from '../types';
 
 export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
   USD: '$',
@@ -9,19 +9,21 @@ export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
   AUD: 'AU$',
 };
 
+export const currencySymbol = (currency?: CurrencyCode) => CURRENCY_SYMBOLS[currency || DEFAULT_CURRENCY] || '₹';
+
 /**
- * Formats an integer amount (in smallest currency unit, e.g. cents) to currency string.
- * e.g. 1050 cents -> "$10.50"
+ * Formats an integer amount (in smallest currency unit, e.g. paise/cents) to currency string.
+ * e.g. 1050 -> "₹10.50" (INR) or "$10.50" (USD)
  */
 export function formatCurrency(
   amountInCents: number,
-  currency: CurrencyCode = 'USD',
+  currency: CurrencyCode = DEFAULT_CURRENCY,
   showSign: boolean = false
 ): string {
   const isNegative = amountInCents < 0;
   const absVal = Math.abs(amountInCents);
   const units = (absVal / 100).toFixed(2);
-  const symbol = CURRENCY_SYMBOLS[currency] || '$';
+  const symbol = currencySymbol(currency);
 
   let result = `${symbol}${units}`;
   if (showSign && amountInCents > 0) {
@@ -50,6 +52,14 @@ export function parseToCents(amountStr: string): number {
 export function centsToInputString(cents: number): string {
   if (!cents || cents === 0) return '';
   return (cents / 100).toFixed(2).replace(/\.00$/, '');
+}
+
+/** True for a real calendar date written as YYYY-MM-DD. */
+export function isValidDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 /**

@@ -6,7 +6,13 @@ import {
   RefreshControl,
   TouchableOpacity,
   Modal,
+  TextInput,
 } from 'react-native';
+import { Alert } from '../../src/lib/dialogs';
+import { shareTextFile } from '../../src/lib/share';
+import { expensesToCsv } from '../../src/logic/csv';
+import { todayLocal } from '../../src/logic/writes';
+import { CurrencyCode } from '../../src/types';
 import { Text, useTheme, Card, ThemedButton } from '../../components/Themed';
 import { useAuth } from '../../src/context/AuthContext';
 import { useData } from '../../src/context/DataContext';
@@ -19,7 +25,7 @@ import { useRouter } from 'expo-router';
 
 export default function ExpensesScreen() {
   const { user } = useAuth();
-  const { expenses, groups, usersMap, refreshing, refresh } = useData();
+  const { expenses, groups, usersMap, refreshing, refresh, defaultCurrency } = useData();
   const { colors, isDark } = useTheme();
   const router = useRouter();
 
@@ -28,6 +34,8 @@ export default function ExpensesScreen() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedPerson, setSelectedPerson] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [search, setSearch] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   // Filter drawer / selector modal state
   const [activeFilterModal, setActiveFilterModal] = useState<
@@ -81,11 +89,50 @@ export default function ExpensesScreen() {
         }
         // Month filter
         if (selectedMonth !== 'all' && !exp.date.startsWith(selectedMonth)) return false;
+        // Text search: description, group, category, people, amount
+        const q = search.trim().toLowerCase();
+        if (q) {
+          const haystack = [
+            exp.description,
+            groups.find((g) => g.id === exp.groupId)?.name || '',
+            getCategoryById(exp.category).name,
+            ...Object.keys({ ...exp.paidBy, ...exp.splits }).map((id) => usersMap[id] || ''),
+            (exp.amount / 100).toFixed(2),
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
 
         return true;
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [expenses, selectedGroup, selectedCategory, selectedPerson, selectedMonth]);
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.createdAt - a.createdAt));
+  }, [expenses, selectedGroup, selectedCategory, selectedPerson, selectedMonth, search, groups, usersMap]);
+
+  // The chart shows one currency (the most common in the current list); never adds currencies together.
+  const chartCurrency: CurrencyCode = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const e of filteredExpenses) counts[e.currency] = (counts[e.currency] || 0) + 1;
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
+    return (top as CurrencyCode) || defaultCurrency;
+  }, [filteredExpenses, defaultCurrency]);
+  const currenciesInList = new Set(filteredExpenses.map((e) => e.currency)).size;
+
+  const handleExport = async () => {
+    if (!filteredExpenses.length) {
+      Alert.alert('Nothing to export', 'There are no expenses in the current list.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const csv = expensesToCsv(filteredExpenses, { userId: user?.id || '', usersMap, groups });
+      await shareTextFile(`mysplitwise-expenses-${todayLocal()}.csv`, csv, 'text/csv');
+    } catch (err: any) {
+      Alert.alert('Export failed', err.message || 'Could not export the expenses.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const activeFilterCount =
     (selectedGroup !== 'all' ? 1 : 0) +
@@ -98,6 +145,7 @@ export default function ExpensesScreen() {
     setSelectedCategory('all');
     setSelectedPerson('all');
     setSelectedMonth('all');
+    setSearch('');
   };
 
   return (
@@ -121,12 +169,44 @@ export default function ExpensesScreen() {
             </Text>
           </View>
 
-          {activeFilterCount > 0 && (
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {(activeFilterCount > 0 || !!search) && (
+              <TouchableOpacity
+                onPress={resetFilters}
+                style={[styles.resetBtn, { backgroundColor: colors.neutralBg }]}
+              >
+                <Text style={[styles.resetText, { color: colors.primary }]}>
+                  Clear{activeFilterCount ? ` (${activeFilterCount})` : ''}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
-              onPress={resetFilters}
-              style={[styles.resetBtn, { backgroundColor: colors.neutralBg }]}
+              onPress={handleExport}
+              disabled={exporting}
+              style={[styles.resetBtn, { backgroundColor: colors.neutralBg, flexDirection: 'row', gap: 4, alignItems: 'center' }]}
+              accessibilityLabel="Export to CSV"
             >
-              <Text style={[styles.resetText, { color: colors.primary }]}>Clear ({activeFilterCount})</Text>
+              <Ionicons name="download-outline" size={14} color={colors.primary} />
+              <Text style={[styles.resetText, { color: colors.primary }]}>{exporting ? '...' : 'CSV'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Search */}
+        <View style={[styles.searchBox, { backgroundColor: colors.inputBg, borderColor: colors.cardBorder }]}>
+          <Ionicons name="search" size={16} color={colors.textSecondary} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search description, group, person, amount"
+            placeholderTextColor={colors.textSecondary}
+            style={[styles.searchInput, { color: colors.text }]}
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+          {!!search && (
+            <TouchableOpacity onPress={() => setSearch('')} hitSlop={8} accessibilityLabel="Clear search">
+              <Ionicons name="close-circle" size={16} color={colors.textSecondary} />
             </TouchableOpacity>
           )}
         </View>
@@ -263,7 +343,16 @@ export default function ExpensesScreen() {
         </ScrollView>
 
         {/* Monthly Category Spending Chart */}
-        <CategoryChart expenses={filteredExpenses} currentUserId={user?.id || ''} />
+        <CategoryChart
+          expenses={filteredExpenses.filter((e) => e.currency === chartCurrency)}
+          currentUserId={user?.id || ''}
+          currency={chartCurrency}
+        />
+        {currenciesInList > 1 && (
+          <Text style={[styles.subtitle, { color: colors.textSecondary, marginBottom: 8 }]}>
+            Chart shows {chartCurrency} expenses only. Filter by group to see other currencies.
+          </Text>
+        )}
 
         {/* Expenses List */}
         <View style={styles.listHeader}>
@@ -440,6 +529,21 @@ const styles = StyleSheet.create({
   resetText: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    minHeight: 44,
+    marginBottom: 10,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    paddingVertical: 8,
   },
   filterBar: {
     marginBottom: 16,

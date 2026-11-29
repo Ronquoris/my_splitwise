@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "734189949626",
+    "firebase_url": "https://mysplitwise-d4fc1-default-rtdb.firebaseio.com",
+    "project_id": "mysplitwise-d4fc1",
+    "storage_bucket": "mysplitwise-d4fc1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:734189949626:android:0a38a2b12d1bddfabd2883",
+        "android_client_info": {
+          "package_name": "com.mysplitwise.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCKqNhaVAyFTrDag7uSdc8rGSclbnCFd-E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

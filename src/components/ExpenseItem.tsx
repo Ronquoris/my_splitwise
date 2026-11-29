@@ -67,6 +67,12 @@ export const ExpenseItem: React.FC<ExpenseItemProps> = ({
               <Text style={[styles.dateText, { color: colors.textSecondary }]}>
                 {formatDate(expense.date)}
               </Text>
+              {expense.recurrence ? (
+                <Ionicons name="repeat" size={13} color={colors.textSecondary} style={{ marginLeft: 6 }} />
+              ) : null}
+              {expense.hasReceipt ? (
+                <Ionicons name="image-outline" size={13} color={colors.textSecondary} style={{ marginLeft: 6 }} />
+              ) : null}
             </View>
             <Text style={[styles.paidText, { color: colors.textSecondary }]}>
               {myPaid > 0 && myPaid === expense.amount
@@ -97,7 +103,9 @@ export const ExpenseItem: React.FC<ExpenseItemProps> = ({
           ) : (
             <View style={styles.impactWrapper}>
               <Text style={[styles.impactLabel, { color: colors.textSecondary }]}>no balance</Text>
-              <Text style={[styles.impactAmount, { color: colors.textSecondary }]}>$0.00</Text>
+              <Text style={[styles.impactAmount, { color: colors.textSecondary }]}>
+                {formatCurrency(0, expense.currency)}
+              </Text>
             </View>
           )}
         </View>

@@ -76,7 +76,7 @@ export const SimplifyDebtsModal: React.FC<SimplifyDebtsModalProps> = ({
 
                     <View style={styles.arrowBox}>
                       <Text style={[styles.amountText, { color: colors.text }]}>
-                        {formatCurrency(debt.amount, 'USD')}
+                        {formatCurrency(debt.amount, debt.currency)}
                       </Text>
                       <Ionicons name="arrow-forward" size={18} color={colors.primary} />
                     </View>
@@ -103,7 +103,8 @@ export const SimplifyDebtsModal: React.FC<SimplifyDebtsModalProps> = ({
                           toId: debt.to,
                           toName: debt.toName,
                           amount: debt.amount,
-                          groupId: groupId || '',
+                          groupId: debt.groupId || groupId || '',
+                          currency: debt.currency || '',
                         },
                       });
                     }}

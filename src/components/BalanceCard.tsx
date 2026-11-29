@@ -1,19 +1,24 @@
 import React from 'react';
 import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { Text, Card, useTheme, ThemedButton } from '../../components/Themed';
-import { OverallBalance, PersonBalance } from '../types';
+import { CurrencyCode, DEFAULT_CURRENCY, OverallBalance, PersonBalance } from '../types';
 import { formatCurrency } from '../logic/formatters';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
 interface BalanceCardProps {
   balance: OverallBalance;
+  currency?: CurrencyCode;
+  /** Shown when the user has balances in more than one currency. */
+  showCurrencyLabel?: boolean;
   onSettlePress?: (person: PersonBalance) => void;
   onSimplifyPress?: () => void;
 }
 
 export const BalanceCard: React.FC<BalanceCardProps> = ({
   balance,
+  currency = DEFAULT_CURRENCY,
+  showCurrencyLabel,
   onSettlePress,
   onSimplifyPress,
 }) => {
@@ -28,7 +33,9 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
       {/* Main Net Balance Hero Card */}
       <Card style={styles.heroCard}>
         <View style={styles.heroHeader}>
-          <Text style={[styles.heroSub, { color: colors.textSecondary }]}>YOUR NET BALANCE</Text>
+          <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
+            YOUR NET BALANCE{showCurrencyLabel ? ` · ${currency}` : ''}
+          </Text>
           {onSimplifyPress && (
             <TouchableOpacity
               onPress={onSimplifyPress}
@@ -57,8 +64,8 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
           ]}
         >
           {balance.netBalance === 0
-            ? '$0.00'
-            : formatCurrency(balance.netBalance, 'USD', true)}
+            ? formatCurrency(0, currency)
+            : formatCurrency(balance.netBalance, currency, true)}
         </Text>
 
         <Text style={[styles.heroStatus, { color: colors.textSecondary }]}>
@@ -80,7 +87,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
               </Text>
             </View>
             <Text style={[styles.breakdownVal, { color: colors.owed }]}>
-              {formatCurrency(balance.totalOwedToUser, 'USD')}
+              {formatCurrency(balance.totalOwedToUser, currency)}
             </Text>
           </View>
 
@@ -93,7 +100,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
               <Text style={[styles.breakdownLabel, { color: colors.textSecondary }]}>You owe</Text>
             </View>
             <Text style={[styles.breakdownVal, { color: colors.owe }]}>
-              {formatCurrency(balance.totalUserOwes, 'USD')}
+              {formatCurrency(balance.totalUserOwes, currency)}
             </Text>
           </View>
         </View>
@@ -101,7 +108,9 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
 
       {/* Per-Person Balances List */}
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>Individual Balances</Text>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>
+          Individual Balances{showCurrencyLabel ? ` (${currency})` : ''}
+        </Text>
         <Text style={[styles.sectionCount, { color: colors.textSecondary }]}>
           {balance.peopleBalances.length} {balance.peopleBalances.length === 1 ? 'person' : 'people'}
         </Text>
@@ -159,9 +168,9 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
                     ]}
                   >
                     {owesYou
-                      ? `Owes you ${formatCurrency(person.netBalance, 'USD')}`
+                      ? `Owes you ${formatCurrency(person.netBalance, currency)}`
                       : youOwe
-                      ? `You owe ${formatCurrency(Math.abs(person.netBalance), 'USD')}`
+                      ? `You owe ${formatCurrency(Math.abs(person.netBalance), currency)}`
                       : 'Settled up'}
                   </Text>
                 </View>
@@ -183,6 +192,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({
                           name: person.name,
                           amount: Math.abs(person.netBalance),
                           direction: youOwe ? 'you_pay' : 'they_pay',
+                          currency,
                         },
                       });
                     }

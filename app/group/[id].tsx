@@ -13,6 +13,8 @@ import { ExpenseItem } from '../../src/components/ExpenseItem';
 import { SimplifyDebtsModal } from '../../src/components/SimplifyDebtsModal';
 import { EmptyState } from '../../src/components/LoadingEmptyError';
 import { formatCurrency } from '../../src/logic/formatters';
+import { Alert, confirmAsync } from '../../src/lib/dialogs';
+import { DEFAULT_CURRENCY } from '../../src/types';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -26,10 +28,13 @@ export default function GroupDetailScreen() {
     getGroupBalances,
     getGroupSimplifiedDebts,
     getGroupMembers,
+    getMemberGroupBalance,
+    removeGroupMember,
     usersMap,
     refreshing,
     refresh,
   } = useData();
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const { colors, isDark } = useTheme();
   const router = useRouter();
 
@@ -59,6 +64,30 @@ export default function GroupDetailScreen() {
 
   const isNetPositive = groupBalances.netBalance > 0;
   const isNetNegative = groupBalances.netBalance < 0;
+  const currency = group.currency || DEFAULT_CURRENCY;
+  const isCreator = group.createdBy === user?.id;
+
+  const handleRemoveMember = async (memberId: string, memberName: string) => {
+    const leaving = memberId === user?.id;
+    const ok = await confirmAsync(
+      leaving ? 'Leave group?' : `Remove ${memberName}?`,
+      leaving
+        ? `You will no longer see "${group.name}" or its expenses.`
+        : `${memberName} will no longer see this group. Past expenses stay as they are.`,
+      leaving ? 'Leave' : 'Remove',
+      true
+    );
+    if (!ok) return;
+    setRemovingId(memberId);
+    try {
+      await removeGroupMember(group.id, memberId);
+      if (leaving) router.replace('/(tabs)/groups');
+    } catch (err: any) {
+      Alert.alert('Not possible', err.message || 'Could not update the group.');
+    } finally {
+      setRemovingId(null);
+    }
+  };
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]} edges={['top']}>
@@ -81,12 +110,22 @@ export default function GroupDetailScreen() {
             <Ionicons name="arrow-back" size={20} color={colors.text} />
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[styles.actionIconBtn, { backgroundColor: colors.neutralBg }]}
-            onPress={() => router.push(`/group/add-member?groupId=${group.id}`)}
-          >
-            <Ionicons name="person-add-outline" size={20} color={colors.primary} />
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              style={[styles.actionIconBtn, { backgroundColor: colors.neutralBg }]}
+              onPress={() => router.push(`/group/add-member?groupId=${group.id}`)}
+              accessibilityLabel="Add member"
+            >
+              <Ionicons name="person-add-outline" size={20} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.actionIconBtn, { backgroundColor: colors.neutralBg }]}
+              onPress={() => router.push(`/group/edit?groupId=${group.id}`)}
+              accessibilityLabel="Group settings"
+            >
+              <Ionicons name="settings-outline" size={20} color={colors.primary} />
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Group Header Hero */}
@@ -112,9 +151,7 @@ export default function GroupDetailScreen() {
                 },
               ]}
             >
-              {groupBalances.netBalance === 0
-                ? '$0.00'
-                : formatCurrency(groupBalances.netBalance, 'USD', true)}
+              {formatCurrency(groupBalances.netBalance, currency, groupBalances.netBalance !== 0)}
             </Text>
             <Text style={[styles.balanceStatus, { color: colors.textSecondary }]}>
               {isNetPositive
@@ -257,7 +294,7 @@ export default function GroupDetailScreen() {
                       </Text>
                     </View>
                     <Text style={[styles.debtAmount, { color: colors.text }]}>
-                      {formatCurrency(debt.amount, 'USD')}
+                      {formatCurrency(debt.amount, currency)}
                     </Text>
                   </View>
 
@@ -276,6 +313,7 @@ export default function GroupDetailScreen() {
                           toName: debt.toName,
                           amount: debt.amount,
                           groupId: group.id,
+                          currency,
                         },
                       })
                     }
@@ -308,15 +346,42 @@ export default function GroupDetailScreen() {
                       <Text style={[styles.mSub, { color: colors.textSecondary }]}>
                         Guest member
                       </Text>
+                    ) : m.id.startsWith('pending_') ? (
+                      <Text style={[styles.mSub, { color: colors.textSecondary }]}>
+                        Invited · joins when {m.email} signs up
+                      </Text>
                     ) : (
-                      m.email && (
+                      !!m.email && (
                         <Text style={[styles.mSub, { color: colors.textSecondary }]}>
                           {m.email}
                         </Text>
                       )
                     )}
+                    {(() => {
+                      const bal = getMemberGroupBalance(group.id, m.id);
+                      if (bal === 0) return null;
+                      return (
+                        <Text style={[styles.mSub, { color: bal > 0 ? colors.owed : colors.owe }]}>
+                          {bal > 0 ? 'is owed ' : 'owes '}
+                          {formatCurrency(Math.abs(bal), currency)}
+                        </Text>
+                      );
+                    })()}
                   </View>
                 </View>
+                {(m.id === user?.id || isCreator) && (
+                  <TouchableOpacity
+                    onPress={() => handleRemoveMember(m.id, m.name)}
+                    disabled={removingId !== null}
+                    hitSlop={8}
+                    style={[styles.removeBtn, { borderColor: colors.cardBorder }]}
+                    accessibilityLabel={m.id === user?.id ? 'Leave group' : `Remove ${m.name}`}
+                  >
+                    <Text style={{ color: colors.owe, fontWeight: '600', fontSize: 13 }}>
+                      {removingId === m.id ? '...' : m.id === user?.id ? 'Leave' : 'Remove'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             ))}
 
@@ -492,6 +557,13 @@ const styles = StyleSheet.create({
   },
   mSub: {
     fontSize: 12,
+  },
+  removeBtn: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    justifyContent: 'center',
   },
   emptyCard: {
     alignItems: 'center',
